@@ -173,11 +173,6 @@ pub(crate) fn prepare_raw_write(dev: &str) {
                 eprintln!("flashpod: locked volume {} for raw writing", vol);
             }
         }
-        // The locked, dismounted volume already lets the FAT partition take
-        // raw writes, as in the Python port (prepare_raw_write returns here).
-        // Clearing the partition table on top of the lock left Windows
-        // answering "The device is not ready" for over 30 s on CI.
-        return;
     } else {
         for (vol, err) in &results {
             eprintln!("flashpod: could not lock volume {} ({}) \u{2014} Something may be holding the volume (AV scan, indexer, an open Explorer window).", vol, err.as_deref().unwrap_or(""));
