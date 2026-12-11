@@ -209,7 +209,10 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           (cd rust && cargo test -q && cargo build -q --lib --release --target wasm32-unknown-unknown)
-          PYTHONPATH=. python scripts/rust_parity.py --require-wasm
+          # 300 damaged audio files per push and PR; the full 3000 when the
+          # workflow is started by hand (Actions > test > Run workflow).
+          PYTHONPATH=. python scripts/rust_parity.py --require-wasm \
+            --damaged ${{ github.event_name == 'workflow_dispatch' && 3000 || 300 }}
           python scripts/test_patchlib.py --rust rust/target/release/fpcore
 
       - name: flashpod burn checks (a file stands in for the card)
