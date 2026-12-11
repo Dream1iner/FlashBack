@@ -7,14 +7,18 @@ only file a user needs.
 
 ## Linux, Windows & modern macOS — automated
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the
-Linux, Windows, and modern-macOS (Apple Silicon) binaries (attached to a
-GitHub Release) **and publishes the pure-Python package to PyPI** (see
-[Releasing to PyPI](#releasing-to-pypi)):
+> **FlashBack note:** in this repository, `v*` tags (for example `v1.0`) are
+> releases of the macOS app (see `macos-app/build_app.sh --zip`). The
+> flashpod binaries use `flashpod-v*` tags, and this fork does not publish
+> to PyPI. The PyPI section below describes the upstream flashpod project.
+
+Pushing a `flashpod-v*` tag runs `.github/workflows/release.yml`, which builds
+the Linux, Windows, and modern-macOS (Apple Silicon) binaries and attaches
+them to a GitHub Release:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag flashpod-v0.5.2
+git push origin flashpod-v0.5.2
 ```
 
 You can also trigger the workflow manually from the **Actions** tab
@@ -29,7 +33,7 @@ Artifacts:
 | `flashpod-windows-x86_64.exe` | Windows 10/11 x86-64 |
 | `flashpod-macos-universal2` | Modern macOS, Intel + Apple Silicon (one fat binary; built with python.org's universal2 Python, both slices smoke-tested in CI) |
 
-The tag must match `__version__` in `flashpod/__init__.py` — **the single
+The tag must match `flashpod-v` + `__version__` in `flashpod/__init__.py` — **the single
 place the version lives** (pyproject.toml reads it dynamically; the workflow
 refuses a mismatched tag). To cut a release, bump that one line, commit, tag.
 
