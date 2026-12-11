@@ -195,7 +195,8 @@ The app connects to the internet for one function only:
   firmware file. If the file is not on your Mac, the engine downloads it
   over HTTPS from the
   [flashpod releases on GitHub](https://github.com/davidbarnhart/flashpod/releases/tag/firmware).
-  The engine does a check of the SHA-256 checksum of the file before it
+  The firmware for the 5th generation iPod comes from Apple's server
+  (`secure-appldnld.apple.com`). The engine does a check of the SHA-256 checksum of the file before it
   uses the file. The request sends only the file name and the `flashpod`
   user agent. The engine keeps the file in `~/.cache/flashpod`, and later
   tasks use that copy.
