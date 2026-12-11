@@ -108,6 +108,18 @@ You can use more than one option. For example:
 8. Wait until the status light is green and shows **Done**.
 9. Put the card in the iPod. Start the iPod one time.
 
+### Restore a 5th generation iPod
+
+FlashBack can restore a 5th generation iPod (iPod with video, 2005, 30 GB)
+without Finder or iTunes, also when the iPod shows **Use iTunes to
+restore**. It writes Apple's firmware 1.3 and an empty FAT32 music
+partition. Use the procedure in [Prepare a card](#prepare-a-card) and
+select **5th generation (iPod with video)** in the **iPod** field. The app
+downloads the firmware from Apple.
+
+The 60 GB 5th generation iPod and the 5.5 generation iPod (late 2006) are
+not supported yet.
+
 ### Add music
 
 You can add music only after the iPod starts from the card one time.
@@ -205,6 +217,8 @@ defaults delete io.github.dream1iner.flashback
 
 - The ready-made app is for Apple silicon Macs only.
 - The app has no Apple Developer ID signature or notarization.
+- Restore of the 5th generation iPod is tested only on a 30 GB model with
+  an SD card adapter. It is not tested on the original hard disk.
 - FlashBack supports iPods made before 2007. The iTunesDB of these iPods
   does not use a checksum.
 

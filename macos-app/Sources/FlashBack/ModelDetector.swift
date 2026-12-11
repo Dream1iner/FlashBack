@@ -13,7 +13,7 @@ import IOKit
 /// A card in a card reader shows neither: the user picks the model.
 enum ModelDetector {
     struct Detection: Equatable {
-        let model: String      // catalog id: 1G, 2G, 3G, 4G, photo
+        let model: String      // catalog id: 1G, 2G, 3G, 4G, photo, 5G
         let source: String     // shown next to the picker
     }
 
@@ -61,6 +61,9 @@ enum ModelDetector {
         "9282": "4G", "9268": "4G", "9787": "4G",
         // iPod photo
         "9585": "photo", "9586": "photo",
+        // 5th generation, 30 GB (white, black). The 60 GB 5G and the 5.5G
+        // use other firmware families and are not listed yet.
+        "A002": "5G", "A146": "5G",
     ]
 
     static func fromSysInfo(mountPoint: String) -> Detection? {
