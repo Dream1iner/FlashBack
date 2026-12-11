@@ -368,7 +368,7 @@ def gen4_checks(binary, work):
     rc, out, err = run(binary, "firmware", "write", "--target", img, fw4, "--yes")
     check(rc == 1 and "4th-generation or later" in err, "a 4G firmware file is refused: %r" % err.strip()[-120:])
     check(hashlib.sha256(open(img, "rb").read()).hexdigest() == before, "the refused write left the image untouched")
-    for model in ("4G", "photo"):
+    for model in ("4G", "photo", "5G"):
         rc, out, err = run(binary, "firmware", "write", "--target", img, "--model", model, "--yes")
         check(rc == 1 and "isn't supported yet" in err, "--model %s is refused" % model)
     rc, out, err = flash(binary, img, synth.write_firmware(os.path.join(work, "fw-1g.bin")))

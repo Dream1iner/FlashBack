@@ -104,7 +104,7 @@ fn pick(choice: &str, n: usize) -> Option<usize> {
 
 /// Models whose firmware 1.0 doesn't write (firmware::check_writable): the
 /// choosers leave them out and --model names them as not supported yet.
-const READ_ONLY_MODELS: &[&str] = &["4G", "photo"];
+const READ_ONLY_MODELS: &[&str] = &["4G", "photo", "5G"];
 
 fn read_only(id: &str) -> bool {
     READ_ONLY_MODELS.iter().any(|m| m.eq_ignore_ascii_case(id))
