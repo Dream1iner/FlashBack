@@ -88,6 +88,11 @@ You can use more than one option. For example:
 ./build_app.sh --install --zip
 ```
 
+To update a clone to the newest code and install it as the only copy in
+`/Applications`, enter `./update_app.sh` in the `macos-app` folder. To build
+a branch, for example the branch of a pull request, enter
+`./update_app.sh <branch>`.
+
 ## Use the app
 
 <img width="930" height="783" alt="The FlashBack window" src="https://github.com/user-attachments/assets/3277b281-e0f0-4c9b-95cf-5053b3c65c39" />
