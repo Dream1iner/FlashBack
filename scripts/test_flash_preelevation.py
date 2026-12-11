@@ -40,7 +40,7 @@ def run(name, argv, admin=False, tty=True, entry=None):
     cli.platform.current = lambda: FakePlat(admin)
     cli.sys.stdin = types.SimpleNamespace(isatty=lambda: tty)
     cli.choose_model = lambda man, want=None: {"id": "1g", "name": "1st generation"}
-    cli.choose_firmware = lambda man, model: entry
+    cli.choose_firmware = lambda man, model, want=None: entry
 
     def fake_ensure(e, base_url):
         events.append(("download", e.get("file")))
