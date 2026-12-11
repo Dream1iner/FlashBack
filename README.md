@@ -90,6 +90,8 @@ You can use more than one option. For example:
 
 ## Use the app
 
+<img width="930" height="783" alt="The FlashBack window" src="https://github.com/user-attachments/assets/3277b281-e0f0-4c9b-95cf-5053b3c65c39" />
+
 ### Prepare a card
 
 > **Caution:** This procedure erases all data on the card.
@@ -105,10 +107,6 @@ You can use more than one option. For example:
 7. Enter your password or use Touch ID.
 8. Wait until the status light is green and shows **Done**.
 9. Put the card in the iPod. Start the iPod one time.
-
-## UI example
-<img width="930" height="783" alt="image" src="https://github.com/user-attachments/assets/3277b281-e0f0-4c9b-95cf-5053b3c65c39" />
-
 
 ### Add music
 
