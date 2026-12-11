@@ -195,8 +195,7 @@ pub(crate) fn prepare_raw_write(dev: &str) {
 /// once: on CI the clear once took 20 s and the first write after it still
 /// got "[Errno 21] The device is not ready". Wait until the FAT partition's
 /// boot sector reads and writes back (its own bytes, so nothing changes),
-/// for up to 120 s (30 s ran out on the windows-latest runner in 2026-12);
-/// the command then reports whatever error remains.
+/// for up to 30 s; the command then reports whatever error remains.
 fn wait_writable(dev: &str, lba: u64) {
     let t0 = std::time::Instant::now();
     let mut said = false;
@@ -208,8 +207,8 @@ fn wait_writable(dev: &str, lba: u64) {
         });
         match ok {
             Ok(()) => return,
-            Err(e) if t0.elapsed() >= std::time::Duration::from_secs(120) => {
-                eprintln!("flashpod: {} still refuses writes to the FAT partition after 120 s ({}).", dev, e);
+            Err(e) if t0.elapsed() >= std::time::Duration::from_secs(30) => {
+                eprintln!("flashpod: {} still refuses writes to the FAT partition after 30 s ({}).", dev, e);
                 return;
             }
             Err(_) => {
