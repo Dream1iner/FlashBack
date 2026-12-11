@@ -1,10 +1,9 @@
 name: release
 
-# On a `v*` tag this builds the standalone binaries (attached to a GitHub
-# Release) AND publishes the pure-Python package to PyPI via Trusted Publishing.
-# Tag a release (e.g. `git tag v0.1.6 && git push --tags`) to ship both, or run
-# manually from the Actions tab to produce downloadable binaries for testing
-# (the PyPI publish is tag-only).
+# On a `flashpod-v*` tag this builds the standalone flashpod binaries and
+# attaches them to a GitHub Release. (Upstream flashpod also publishes to
+# PyPI from here; FlashBack does not own that package, so that job is gone.)
+# Run it manually from the Actions tab to produce binaries for testing.
 #
 # The version lives in ONE place: flashpod/__init__.py (pyproject reads it
 # dynamically). Each build job refuses a tag that doesn't match it — v0.3.1
@@ -17,10 +16,14 @@ name: release
 # FireWire-era target — cannot be produced by any GitHub runner and is built
 # by hand on 10.8 hardware and uploaded afterwards; see BUILD.md.
 
+# FlashBack: the v* tags (v1.0, ...) name releases of the macOS app, which
+# are made by hand with the app's ZIP attached (macos-app/build_app.sh --zip).
+# This workflow ships the flashpod command-line binaries instead, so it
+# runs only on flashpod-v* tags (e.g. flashpod-v0.5.2).
 on:
   push:
     tags:
-      - "v*"
+      - "flashpod-v*"
   workflow_dispatch:
 
 permissions:
@@ -58,27 +61,3 @@ jobs:
           files: dist/**/*
           generate_release_notes: true
           fail_on_unmatched_files: true
-
-  pypi:
-    name: publish to PyPI
-    needs: build              # only after the binaries build & smoke-test clean
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')   # tag pushes only, never dispatch
-    environment: pypi         # MUST match the environment on the PyPI publisher
-    permissions:
-      contents: read
-      id-token: write         # OIDC token for PyPI Trusted Publishing (no secrets)
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Build sdist + wheel
-        run: |
-          python -m pip install --upgrade pip build
-          python -m build
-
-      - name: Publish to PyPI (Trusted Publishing)
-        uses: pypa/gh-action-pypi-publish@release/v1

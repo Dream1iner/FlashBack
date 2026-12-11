@@ -77,7 +77,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
-          code="v$(python -c 'import flashpod; print(flashpod.__version__)')"
+          code="flashpod-v$(python -c 'import flashpod; print(flashpod.__version__)')"
           if [ "$code" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME but flashpod.__version__ says $code — bump flashpod/__init__.py and re-tag"
             exit 1
