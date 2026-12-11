@@ -334,7 +334,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # FlashBack: no Windows here. On windows-latest the Rust CLI's raw
+        # music writes got "The device is not ready" from the virtual disk
+        # (2026-12-11); the Python port passes the same test on Windows in
+        # the binary job. FlashBack itself is macOS-only.
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
 
