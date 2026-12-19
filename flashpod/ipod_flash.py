@@ -370,7 +370,7 @@ def confirm(dev, total_sectors, assume_yes, lba48=False, max_data_sectors=None,
         print("    layout      : MBR + FAT32", file=sys.stderr)
     else:
         # --no-format: only the lead-in (partition table + firmware) and the
-        # last 34 sectors are written; the data partition and its music stay.
+        # 34 sectors before the last one are written; the data partition and its music stay.
         print(color("\n  PLAN — this will REWRITE the firmware and partition "
                     "table on %s; the data partition and its music are kept"
                     % dev, C_YEL), file=sys.stderr)
@@ -573,6 +573,14 @@ def verify_firmware(dev, fw_bytes, dry):
                            "0x%02x != image 0x%02x. The write did not land correctly — do "
                            "NOT use this card (re-seat it / try another and re-flash)."
                            % (d["offset"], d["sector"], d["card"], d["image"]), C_RED))
+        except OSError as e:
+            # ENXIO "Device not configured": the disk went away under us --
+            # the USB device was reset (cable, hub, or an iPod that refused a
+            # sector) and the descriptor is dead. Say so instead of a traceback.
+            sys.exit(color("Verify failed: %s stopped answering while its firmware was "
+                           "read back (%s). The disk dropped off the bus, so the write "
+                           "can't be trusted: reconnect it (directly, not through a hub) "
+                           "and flash again." % (dev, e.strerror or e), C_RED))
     print(color("  verify OK: %d firmware bytes on the card match the image exactly." % n, C_GRN),
           file=sys.stderr)
 

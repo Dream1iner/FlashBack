@@ -349,7 +349,7 @@ pub fn plan_partition(total_sectors: u64, o: &PartitionOptions) -> Result<(Vec<u
 
 /// `drive partition`: a new partition table, an empty firmware partition
 /// and an empty data filesystem. ERASES the whole drive: the lead-in
-/// (old table, old firmware) and the last 34 sectors are zeroed, the data
+/// (old table, old firmware) and the 34 sectors before the last one are zeroed, the data
 /// partition formatted; the table is written last.
 pub fn partition(dev: &mut dyn BlockDevice, o: PartitionOptions) -> Result<PartitionResult, Error> {
     let total = dev.len()? / SECTOR;

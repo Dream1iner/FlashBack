@@ -174,6 +174,10 @@ jobs:
         shell: bash
         run: PYTHONPATH=. python scripts/test_one_place.py
 
+      - name: A flash never touches the disk's last reported sector
+        shell: bash
+        run: PYTHONPATH=. python scripts/test_tail_last_sector.py
+
       - name: The catalog names firmware by Apple's version
         shell: bash
         run: PYTHONPATH=. python scripts/test_firmware_versions.py

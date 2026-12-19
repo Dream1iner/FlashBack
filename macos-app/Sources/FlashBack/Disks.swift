@@ -142,8 +142,10 @@ final class DiskStore: ObservableObject {
         running = true
         lastResult = nil
         log = []
+        ActivityLog.beginJob()
         Task.detached(priority: .userInitiated) {
             let say: (String) -> Void = { line in
+                ActivityLog.write(line)
                 Task { @MainActor in self.log.append(line) }
             }
             var failure: String?
@@ -154,13 +156,21 @@ final class DiskStore: ObservableObject {
                 failure = error.localizedDescription
             }
             AppleSyncAgents.resume(say)
+            let failed = failure   // a let: safe to hand to the main actor
             await MainActor.run {
-                if let failure { self.log.append(failure) }   // detail in the log; the lamp says Failed
-                self.lastResult = failure == nil
+                if let failed { self.append(failed) }   // detail in the log; the lamp says Failed
+                ActivityLog.write(failed == nil ? "==== job finished: OK" : "==== job finished: FAILED")
+                self.lastResult = failed == nil
                 self.running = false
                 self.refresh()
             }
         }
+    }
+
+    /// A line for the panel and the log file (ActivityLog).
+    func append(_ line: String) {
+        ActivityLog.write(line)
+        log.append(line)
     }
 
     @Published var ejecting: Set<Disk.ID> = []
@@ -172,7 +182,7 @@ final class DiskStore: ObservableObject {
         mountGuard = MountGuard(onBlock: { [weak self] whole in
             guard let self else { return }
             self.guardedDisks.insert(whole)
-            self.log.append("\(whole): kept macOS from mounting this iPod (it reports a sector it doesn't have, and mounting it makes it drop off). Use it from here.")
+            self.append("\(whole): kept macOS from mounting this iPod (it reports a sector it doesn't have, and mounting it makes it drop off). Use it from here.")
             self.refreshSoon()
         }, onDisksChanged: { [weak self] in
             self?.refreshSoon()
@@ -215,9 +225,10 @@ final class DiskStore: ObservableObject {
             } catch {
                 message = error.localizedDescription
             }
+            let ejectMessage = message   // a let: safe to hand to the main actor
             await MainActor.run {
                 self.ejecting.remove(disk.id)
-                self.ejectError = message
+                self.ejectError = ejectMessage
                 self.refresh()
             }
         }
