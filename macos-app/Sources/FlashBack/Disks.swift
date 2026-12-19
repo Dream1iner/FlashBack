@@ -156,10 +156,11 @@ final class DiskStore: ObservableObject {
                 failure = error.localizedDescription
             }
             AppleSyncAgents.resume(say)
+            let failed = failure   // a let: safe to hand to the main actor
             await MainActor.run {
-                if let failure { self.append(failure) }   // detail in the log; the lamp says Failed
-                ActivityLog.write(failure == nil ? "==== job finished: OK" : "==== job finished: FAILED")
-                self.lastResult = failure == nil
+                if let failed { self.append(failed) }   // detail in the log; the lamp says Failed
+                ActivityLog.write(failed == nil ? "==== job finished: OK" : "==== job finished: FAILED")
+                self.lastResult = failed == nil
                 self.running = false
                 self.refresh()
             }
@@ -224,9 +225,10 @@ final class DiskStore: ObservableObject {
             } catch {
                 message = error.localizedDescription
             }
+            let ejectMessage = message   // a let: safe to hand to the main actor
             await MainActor.run {
                 self.ejecting.remove(disk.id)
-                self.ejectError = message
+                self.ejectError = ejectMessage
                 self.refresh()
             }
         }
