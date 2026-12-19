@@ -305,6 +305,10 @@ struct ActivityPanel: View {
             HStack {
                 StatusLamp(state: store.phase)
                 Spacer()
+                Button("Show Log File") { ActivityLog.reveal() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help(ActivityLog.file.path)
             }
             .padding(.horizontal, 16)
             ScrollViewReader { proxy in

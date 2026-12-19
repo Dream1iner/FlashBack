@@ -143,14 +143,17 @@ pub fn fat_sectors_per_cluster(data_blocks: u64) -> u64 {
     spc
 }
 
-/// layout.write_layout_body: zero the lead-in and the last 34 sectors,
-/// then the firmware at sector 63.
+/// layout.write_layout_body: zero the lead-in and the 34 sectors before the
+/// last reported one (never that one: a 4G iPod over USB reports a sector it
+/// doesn't have, and touching it makes macOS reset the device), then the
+/// firmware at sector 63.
 pub fn write_layout_body(dev: &mut dyn crate::BlockDevice, fw: &[u8], total: u64, data_start: u64)
     -> std::io::Result<()>
 {
     crate::fat32fmt::write_zeros(dev, 0, data_start * SECTOR)?;
-    let tail = total.saturating_sub(34);
-    crate::fat32fmt::write_zeros(dev, tail * SECTOR, 34 * SECTOR)?;
+    let tail = total.saturating_sub(34 + 1);
+    let len = total.saturating_sub(1).saturating_sub(tail);
+    crate::fat32fmt::write_zeros(dev, tail * SECTOR, len * SECTOR)?;
     dev.write_at(FW_START * SECTOR, fw)
 }
 

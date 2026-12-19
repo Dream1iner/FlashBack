@@ -25,6 +25,8 @@ LBA28_MAX     = 0x10000000       # 2^28 sectors = 128 GiB ceiling of the iPod AT
 # that overhangs that view makes the firmware demand a sync. Apple leaves the
 # last reader-visible sector unallocated; we leave 1 MiB for extra margin.
 TAIL_RESERVE  = 2048             # sectors left unallocated at the disk end
+TAIL_WIPE     = 34               # sectors zeroed near the end (old GPT backup),
+                                 # stopping short of the last reported sector
 
 
 # ----------------------------------------------------------------------------
@@ -93,14 +95,22 @@ def write_layout_body(f, fw_bytes, total_sectors, data_start):
     The tail wipe is best effort: some SD/CF adapters report a few sectors
     more than they can address, and the MBR layout doesn't need the GPT
     backup gone (the data partition stops TAIL_RESERVE sectors short).
+    It never touches the last REPORTED sector: a 4th generation iPod over
+    USB reports one sector more than it has, and on macOS a single write to
+    that sector makes the iPod refuse, macOS reset the USB device, and the
+    disk vanish a few seconds later -- mid-flash, at the firmware verify
+    ("Device not configured"). A stale GPT backup header left there is
+    ignored: our MBR has no 0xEE protective entry, so nothing looks for it.
     Returns None, or a warning string when the tail could not be zeroed."""
     f.seek(0); f.write(b"\x00" * (data_start * SECTOR))
     tail_warning = None
+    tail_start = max(0, total_sectors - TAIL_WIPE - 1)
+    tail_len = max(0, total_sectors - 1 - tail_start)
     try:
-        f.seek(max(0, total_sectors - 34) * SECTOR); f.write(b"\x00" * (34 * SECTOR))
+        f.seek(tail_start * SECTOR); f.write(b"\x00" * (tail_len * SECTOR))
     except OSError as exc:
-        tail_warning = ("could not zero the last 34 sectors (%s); skipped, "
-                        "the MBR layout does not need it" % exc)
+        tail_warning = ("could not zero the sectors before the disk end (%s); "
+                        "skipped, the MBR layout does not need it" % exc)
     f.seek(FW_START * SECTOR); f.write(fw_bytes)
     return tail_warning
 
