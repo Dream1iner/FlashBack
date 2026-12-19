@@ -165,6 +165,9 @@ make a change.
 - The sun or moon button in the toolbar changes between the dark and the
   light theme. The default theme is dark.
 - The refresh button looks for cards and iPods again.
+- **Show Log File** next to the status light opens the log. FlashBack
+  writes each activity line to `~/Library/Logs/FlashBack/FlashBack.log`.
+  Attach this file when you report a problem.
 
 ## Permissions
 
