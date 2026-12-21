@@ -16,7 +16,7 @@ IMG="$TMP/flashpod-sim-card.img"
 python3 -c "open('$IMG','wb').truncate(2*1000*1000*1000)"
 
 attach_out=$(sudo hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMG")
-node=$(echo "$attach_out" | awk 'NR==1{print $1}')
+node=$(echo "$attach_out" | awk '/^\/dev\//{print $1; exit}')
 bsd=${node#/dev/}
 echo "writable raw image attached as $node"
 sudo hdiutil info -plist > "$OUT/rw-info.plist"
@@ -29,13 +29,19 @@ sudo hdiutil detach "$node" || sudo hdiutil detach -force "$node"
 # Read-only compressed DMG with a GUID/APFS-ish layout, attached unmounted.
 hdiutil create -size 20m -fs HFS+ -volname ROCAP -layout GPTSPUD "$TMP/rw.dmg" >/dev/null
 hdiutil convert "$TMP/rw.dmg" -format UDZO -o "$TMP/ro.dmg" >/dev/null
-ro_out=$(hdiutil attach -nomount "$TMP/ro.dmg")
-ro_node=$(echo "$ro_out" | awk 'NR==1{print $1}')
+ro_out=$(hdiutil attach -noverify -nomount "$TMP/ro.dmg")
+ro_node=$(echo "$ro_out" | awk '/^\/dev\//{print $1; exit}')
 echo "read-only dmg attached as $ro_node"
 hdiutil info -plist > "$OUT/ro-info.plist"
 diskutil info -plist "$ro_node" > "$OUT/ro-diskutil.plist"
 hdiutil detach "$ro_node" || hdiutil detach -force "$ro_node"
 rm -rf "$TMP"
+
+diskutil list -plist external > "$OUT/list-external.plist" || true
+for f in "$OUT"/*; do
+  echo "==== $(basename "$f")"
+  cat "$f"
+done
 
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   for f in "$OUT"/*; do
