@@ -78,7 +78,12 @@ final class MountGuard {
         guard number("idVendor", media, search: true) == 0x05AC,
               let pid = number("idProduct", media, search: true), (0x1200...0x12FF).contains(pid) else { return nil }
 
-        // a partition whose end is the whole disk's reported end
+        // a partition whose end is the whole disk's reported end.
+        // Ownership: DADiskCopyWholeDisk's DADisk is a managed CF object in
+        // Swift (DiskArbitration is audited), so ARC releases `whole` on
+        // every path out, the early returns included. The io_object_t from
+        // DADiskCopyIOMedia is not: it is released by the defer right after
+        // the zero check, before any other return can happen.
         guard let whole = DADiskCopyWholeDisk(disk) else { return nil }
         let wholeMedia = DADiskCopyIOMedia(whole)
         guard wholeMedia != 0 else { return nil }

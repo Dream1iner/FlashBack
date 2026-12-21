@@ -200,6 +200,7 @@ def t_flash_orders_hook_around_mbr():
             def validate_target(self, d, dry): pass
             def device_sectors(self, d): return 200000
             def unmount_all(self, d, dry): pass
+            def device_mountpoints(self, d): return []
             def reread_partition_table(self, d): events.append("reread")
             def eject(self, d, dry): pass
 

@@ -39,6 +39,7 @@ import urllib.error
 import urllib.request
 
 from . import fatfs
+from . import firmware
 from . import ipod_flash
 from . import itunesdb
 from . import library
@@ -202,31 +203,22 @@ def choose_firmware(manifest, model=None, want=None):
     return entries[int(choice)]
 
 
-def _download(url, dst, total=None):
-    """Stream `url` to `dst` with a progress line. Raises on network/IO error."""
-    req = urllib.request.Request(url, headers={"User-Agent": "flashpod"})
-    with urllib.request.urlopen(req, context=_ssl_context()) as resp, \
-            open(dst, "wb") as out:
-        total = total or int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last = 0.0
-        while True:
-            chunk = resp.read(1 << 16)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            if sys.stderr.isatty():
-                now = time.monotonic()
-                if now - last >= 0.2:
-                    pct = "%d%% " % (done * 100 // total) if total else ""
-                    sys.stderr.write("\r  %s(%.1f/%.1f MiB)   "
-                                     % (pct, done / (1 << 20),
-                                        (total or done) / (1 << 20)))
-                    sys.stderr.flush()
-                    last = now
-        if sys.stderr.isatty():
-            sys.stderr.write("\n")
+def _download_progress():
+    """A progress(done, total) that draws the download line on a terminal."""
+    last = [0.0]
+
+    def progress(done, total):
+        if not sys.stderr.isatty():
+            return
+        now = time.monotonic()
+        if now - last[0] < 0.2 and done < (total or 0):
+            return
+        last[0] = now
+        pct = "%d%% " % (done * 100 // total) if total else ""
+        sys.stderr.write("\r  %s(%.1f/%.1f MiB)   "
+                         % (pct, done / (1 << 20), (total or done) / (1 << 20)))
+        sys.stderr.flush()
+    return progress
 
 
 def ask_arm(firmware):
@@ -257,76 +249,77 @@ def ask_arm(firmware):
 
 def ensure_firmware(entry, base_url):
     """Resolve a manifest entry to a local .ipsw path: prefer a copy shipped
-    inside the build, then the verified cache, else download + verify + cache.
-    Returns the path or None (with an actionable message) on any failure."""
+    inside the build, then the verified cache, else download + verify + cache
+    (catalog.fetch, the one download path). Returns the path or None (with
+    an actionable message) on any failure."""
+    from . import catalog
     name = entry["file"]
-    want = entry.get("sha256")
+    started = [False]
 
-    # Shipped inside the binary? A "heavy" build bundles the .ipsw next to the
-    # manifest for fully-offline use — e.g. the macOS 10.8 release, where the
-    # HTTPS download can't negotiate the TLS that GitHub requires.
-    bundled = os.path.join(resources.firmware_dir(), name)
-    if os.path.exists(bundled):
-        if not want or _sha256(bundled) == want:
-            return bundled
-        # Never fall back SILENTLY: on the offline-first heavy build the
-        # fallback download often can't work at all (no CA bundle on 10.8),
-        # so a quiet skip here turns "corrupted bundle" into a baffling
-        # SSL error somewhere else.
-        print(f"flashpod flash: the bundled {name} fails checksum "
-              f"verification (corrupted build?) — ignoring it and trying "
-              f"the cache/download instead.", file=sys.stderr)
+    def end_line():
+        # the download's progress line, ended once
+        if started[0] and sys.stderr.isatty():
+            sys.stderr.write("\n")
+        started[0] = False
 
-    dst = os.path.join(_firmware_cache_dir(), name)
-    url = entry.get("url") or (base_url.rstrip("/") + "/" + name if base_url else None)
-
-    if os.path.exists(dst):
-        if not want or _sha256(dst) == want:
-            return dst
-        print(f"flashpod flash: cached {name} failed checksum; re-downloading",
-              file=sys.stderr)
-        try:
-            os.remove(dst)
-        except OSError:
-            pass
-
-    if not url:
-        print(f"flashpod flash: no download URL for {name}; pass --firmware",
-              file=sys.stderr)
-        return None
-    try:
-        os.makedirs(_firmware_cache_dir(), exist_ok=True)
-    except OSError as exc:
-        print(f"flashpod flash: cannot create cache dir: {exc}", file=sys.stderr)
-        return None
-
-    print(f"flashpod flash: downloading {name}\n  from {url}", file=sys.stderr)
-    tmp = dst + ".part"
-    try:
-        _download(url, tmp, entry.get("size"))
-    except (urllib.error.URLError, OSError) as exc:
-        _rm(tmp)
-        print(f"flashpod flash: download failed ({exc}).", file=sys.stderr)
-        if "CERTIFICATE_VERIFY" in str(exc):
-            # Say what this actually is: not a broken machine or a bad network,
-            # but a Python that cannot find any CA certificates.
-            print("  That's a certificate-store problem, not a network one — "
-                  "this build of\n  Python has no CA bundle it can find. Point "
-                  "it at your system's:\n"
-                  "    SSL_CERT_FILE=/etc/ssl/cert.pem flashpod flash ...",
+    def say(reason, detail):
+        if reason == "bundled_checksum":
+            # Never fall back SILENTLY: on the offline-first heavy build the
+            # fallback download often can't work at all (no CA bundle on
+            # 10.8), so a quiet skip here turns "corrupted bundle" into a
+            # baffling SSL error somewhere else.
+            print(f"flashpod flash: the bundled {name} fails checksum "
+                  f"verification (corrupted build?) — ignoring it and trying "
+                  f"the cache/download instead.", file=sys.stderr)
+        elif reason == "cached_checksum":
+            print(f"flashpod flash: cached {name} failed checksum; "
+                  "re-downloading", file=sys.stderr)
+        elif reason == "downloading":
+            started[0] = True
+            print(f"flashpod flash: downloading {name}\n  from {detail}",
                   file=sys.stderr)
-        print(f"  Or download it yourself from {url} and pass it with "
-              f"--firmware.", file=sys.stderr)
+        elif reason == "cached":
+            end_line()
+            print(f"flashpod flash: verified and cached {name}",
+                  file=sys.stderr)
+
+    manifest = {"base_url": base_url or ""}
+    try:
+        return catalog.fetch(entry, manifest, progress=_download_progress(),
+                             say=say)
+    except catalog.FirmwareUnavailable as exc:
+        end_line()
+        reason = exc.details.get("reason")
+        url = exc.details.get("url")
+        if reason == "no_url":
+            print(f"flashpod flash: no download URL for {name}; pass "
+                  "--firmware", file=sys.stderr)
+        elif reason == "cache_dir":
+            print(f"flashpod flash: {exc}", file=sys.stderr)
+        elif reason == "checksum":
+            print(f"flashpod flash: {name} failed checksum verification — "
+                  f"refusing to use it.\n  Re-run to retry, or download from "
+                  f"{url} and pass --firmware.", file=sys.stderr)
+        elif reason == "too_large":
+            print(f"flashpod flash: the download of {name} grew past the "
+                  f"{exc.details.get('limit'):,} bytes the catalog gives it; "
+                  "stopped and deleted.", file=sys.stderr)
+        else:
+            err = exc.details.get("error") or str(exc)
+            print(f"flashpod flash: download failed ({err}).",
+                  file=sys.stderr)
+            if "CERTIFICATE_VERIFY" in err:
+                # Say what this actually is: not a broken machine or a bad
+                # network, but a Python that cannot find any CA certificates.
+                print("  That's a certificate-store problem, not a network "
+                      "one — this build of\n  Python has no CA bundle it can "
+                      "find. Point it at your system's:\n"
+                      "    SSL_CERT_FILE=/etc/ssl/cert.pem flashpod flash ...",
+                      file=sys.stderr)
+            if url:
+                print(f"  Or download it yourself from {url} and pass it "
+                      "with --firmware.", file=sys.stderr)
         return None
-    if want and _sha256(tmp) != want:
-        _rm(tmp)
-        print(f"flashpod flash: {name} failed checksum verification — refusing "
-              f"to use it.\n  Re-run to retry, or download from {url} and pass "
-              f"--firmware.", file=sys.stderr)
-        return None
-    os.replace(tmp, dst)
-    print(f"flashpod flash: verified and cached {name}", file=sys.stderr)
-    return dst
 
 
 def _rm(path):
@@ -413,7 +406,10 @@ def open_raw_fat(device, writable=False):
             raise
         print("flashpod: %s is busy (the OS remounted the volume); "
               "unmounting it and retrying..." % node, file=sys.stderr)
-        plat.unmount_all(device, False)
+        try:
+            plat.unmount_all(device, False)
+        except OSError as uexc:
+            raise OSError(errno.EBUSY, str(uexc))
         dev = _open()
 
     override = plat.raw_part_start_override()
@@ -634,6 +630,46 @@ def open_raw_target(device, writable=True):
     return RawTarget(fs, device)
 
 
+def _bsd_name(dev):
+    """/dev/rdisk6s2, disk6 -> disk6 (macOS names)."""
+    name = os.path.basename(dev)
+    if name.startswith("rdisk"):
+        name = name[1:]
+    m = re.match(r"^(disk\d+)", name)
+    return m.group(1) if m else name
+
+
+def cmd_disks(as_json=False):
+    """`flashpod disks`: each attached external physical disk and whether
+    flashpod may write it (flashpod.diskallow). ``--json`` is what the Mac
+    app reads, once per refresh of its list; its ``format`` changes only
+    when the shape does."""
+    from . import diskallow
+    try:
+        disks = platform.current().disks_report()
+    except OSError as exc:
+        if as_json:
+            print(json.dumps({"format": diskallow.FORMAT, "error": str(exc),
+                              "disks": []}))
+        else:
+            print("flashpod disks: %s" % exc, file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps({"format": diskallow.FORMAT, "disks": disks},
+                         sort_keys=True))
+        return 0
+    if not disks:
+        print("No external disks found.")
+        return 0
+    for d in disks:
+        print("/dev/%-8s %-8s %10s  %s" % (d["id"], d["decision"],
+                                           fmt_size(d["size"]),
+                                           d["mediaName"] or "disk"))
+        for why in d["reasons"]:
+            print("           %s" % why)
+    return 0
+
+
 def cmd_fix_end(device, dry_run=False, assume_yes=False):
     """Shrink the FAT32 data partition in place so it stops short of the
     disk's last reported sector. Music and format are kept (endfix.py)."""
@@ -647,13 +683,18 @@ def cmd_fix_end(device, dry_run=False, assume_yes=False):
         print("flashpod fix-end: not available on Windows yet; Windows reads "
               "these iPods without it.", file=sys.stderr)
         return 1
+    plat._assume_yes = assume_yes
     plat.validate_target(device, dry_run)
     if plat.device_mountpoints(device):
         if dry_run:
             print("Note: %s is mounted; it is unmounted before a real run."
                   % device)
         else:
-            plat.unmount_all(device, False)
+            try:
+                plat.unmount_all(device, False)
+            except OSError as exc:
+                print("flashpod fix-end: %s" % exc, file=sys.stderr)
+                return 1
             if plat.device_mountpoints(device):
                 print("flashpod fix-end: %s is still mounted. Please eject "
                       "its volume and try again." % device, file=sys.stderr)
@@ -737,7 +778,7 @@ def cmd_rebuild_raw(target, name=None):
     return 0
 
 
-def cmd_add_raw(target, paths):
+def cmd_add_raw(target, paths, opts=None):
     def load_error(exc):
         if isinstance(exc, NotInitialized):
             # said in words: this used to exit 1 with no message at all
@@ -746,8 +787,14 @@ def cmd_add_raw(target, paths):
             return 1
         raise exc
 
+    def osos():
+        # the card's own firmware, read through the same raw access
+        read = target.firmware_read() \
+            if hasattr(target, "firmware_read") else None
+        return firmware.osos_class(read) if read else None
     return _cmd_add_core(paths, target, load_error,
-                         rebuild=lambda: _raw_rebuild(target))
+                         rebuild=lambda: _raw_rebuild(target),
+                         classify=_add_classifier(opts, osos=osos))
 
 
 def cmd_rm_raw(target, what):
@@ -1605,8 +1652,23 @@ def _cmd_args(opts):
     c = opts.command
     if c in ("ls", "list"):
         return [c] + ([opts.field] if getattr(opts, "field", None) else [])
+    reader = getattr(opts, "confirmed_reader", None)
+    if reader and c != "flash":
+        return _cmd_args_core(opts) + ["--confirmed-reader", reader]
+    return _cmd_args_core(opts)
+
+
+def _cmd_args_core(opts):
+    c = opts.command
+    if c in ("ls", "list"):
+        return [c] + ([opts.field] if getattr(opts, "field", None) else [])
     if c == "add":
-        return [c] + list(getattr(opts, "files", None) or [])
+        a = [c]
+        if getattr(opts, "model", None):
+            a += ["--model", opts.model]
+        if getattr(opts, "usb_class", None):
+            a += ["--usb-class", opts.usb_class]
+        return a + list(getattr(opts, "files", None) or [])
     if c in ("rm", "remove", "delete", "erase"):
         return [c] + list(getattr(opts, "what", None) or [])
     if c in ("init", "rebuild"):
@@ -1632,6 +1694,8 @@ def _cmd_args(opts):
             a += ["--max-data-gb", str(opts.max_data_gb)]
         if getattr(opts, "yes", False):
             a.append("--yes")
+        if getattr(opts, "confirmed_reader", None):
+            a += ["--confirmed-reader", opts.confirmed_reader]
         if getattr(opts, "no_format", False):
             a.append("--no-format")
         if getattr(opts, "lba48", False):
@@ -1659,6 +1723,9 @@ def run_raw(opts, node):
     if cmd in ("ls", "list"):
         lib = load_library_raw(node)
         return cmd_ls(lib, opts.field) if lib else 1
+    # A write over a raw device passes the same disk filter as flash
+    # (macOS; a no-op for image files and elsewhere).
+    platform.current().check_write_admission(node)
     if getattr(platform.current(), "is_image", False):
         # A card image: opened (and locked against the web app or an emulator
         # writing it at the same time) by the library, like every card.* call.
@@ -1704,7 +1771,7 @@ def _run_raw_command(opts, target):
         files = opts.files
         if not files:
             files = prompt_for_paths(*_raw_db_facts(target))
-        return cmd_add_raw(target, files)
+        return cmd_add_raw(target, files, opts)
     print(f"flashpod: --raw doesn't support `{cmd}`.", file=sys.stderr)
     return 1
 
@@ -2450,15 +2517,19 @@ def _mount_firmware_read(mount):
     return get
 
 
-def cmd_add(mount, paths):
+def cmd_add(mount, paths, opts=None):
     def load_error(exc):
         _say_mount_load_error(mount, exc)
         return 1
+    # Over a mount the class comes from the volume's SysInfo (the firmware
+    # would need root to read); --usb-class and --model come from opts.
+    classify = _add_classifier(
+        opts, sysinfo=lambda: library.sysinfo_class_at(mount))
     # no rebuild offer over a mount: a corrupt DB is reported, as always
     return _cmd_add_core(paths, MountTarget(mount,
                                             _mount_firmware_read(mount)),
                          load_error, rebuild=None,
-                         corrupt_is_load_error=True)
+                         corrupt_is_load_error=True, classify=classify)
 
 
 def cmd_rebuild(mount, name=None):
@@ -2718,8 +2789,36 @@ def _winnow(pending, budget):
     return [item for n in names if n in kept for item in groups[n]]
 
 
+#: Exit code of `add` when the library is past the 1G database limit and the
+#: iPod's class is unknown: nothing was written; run again with --model.
+EXIT_NEED_MODEL = 3
+
+
+def _add_classifier(opts, sysinfo=None, osos=None):
+    """A () -> limit class (or None) for _cmd_add_core, from ``opts``'s
+    --model / --usb-class and the target's own facts: ``sysinfo`` and
+    ``osos`` are () -> class callables, run once. Raises ClassMismatch."""
+    def classify():
+        model = getattr(opts, "model", None) if opts else None
+        return library.resolve_class(
+            sysinfo=sysinfo() if sysinfo else None,
+            osos=osos() if osos else None,
+            usb=getattr(opts, "usb_class", None) if opts else None,
+            model=library.model_class(model) if model else None)
+    return classify
+
+
+def _say_need_model():
+    print("flashpod: need-model: library exceeds the 1G limit and the iPod "
+          "class is unknown", file=sys.stderr)
+    print("  Nothing was copied. The 1st-3rd generation firmware shows an "
+          "empty library past\n  this size; later iPods don't have the "
+          "limit. Say which iPod this is and run\n  the same command again "
+          "with --model (1G, 2G, 3G, 4G, photo or 5G).", file=sys.stderr)
+
+
 def _cmd_add_core(paths, target, load_error, rebuild=None,
-                  corrupt_is_load_error=False):
+                  corrupt_is_load_error=False, classify=None):
     """Batch-add files to the iPod: the CLI's half of card.plan_add /
     card.apply_add. The library reads the tags, dedups, copies and saves;
     this asks the questions (rebuild a corrupt DB? which artists fit? add
@@ -2734,6 +2833,16 @@ def _cmd_add_core(paths, target, load_error, rebuild=None,
     if not files:
         print("nothing to add", file=sys.stderr)
         return 1
+    # The iPod's database-limit class, before anything is read or copied:
+    # sources that disagree stop the add here (library.resolve_class).
+    ipod_class = None
+    if classify is not None:
+        try:
+            ipod_class = classify()
+        except library.ClassMismatch as exc:
+            print(f"flashpod add: stopped: {exc}. Nothing was copied. Check "
+                  "which iPod this is (--model).", file=sys.stderr)
+            return 1
     rebuilt = False
     try:
         lib = card.library(target)
@@ -2787,6 +2896,17 @@ def _cmd_add_core(paths, target, load_error, rebuild=None,
     skipped = len(plan.duplicates)
     win.clear()
 
+    # Past the 1G limit with no known class: whether the limit applies can't
+    # be decided, so nothing is copied and the caller is asked for the model
+    # (exit 3; the app asks and runs the add again with --model). A partial
+    # add before that question is not allowed.
+    if (pending and classify is not None and ipod_class is None
+            and "FLASHPOD_DB_LIMIT" not in os.environ
+            and library._projected_db_size(lib, [t for _, t in pending])
+            > library.IPOD_DB_SIZE_LIMIT):
+        _say_need_model()
+        return EXIT_NEED_MODEL
+
     # Pre-flight: does the batch fit? (mount and raw paths both supply this.)
     if pending:
         budget = plan.budget
@@ -2824,7 +2944,8 @@ def _cmd_add_core(paths, target, load_error, rebuild=None,
     limit = projected = db = None
     if pending:
         db = library.ceiling(lib, [t for _, t in pending],
-                             library.library_fix_probe(target))
+                             library.library_fix_probe(target),
+                             ipod_class=ipod_class)
         limit, projected, fit = db
     if pending and limit and db.kind == "tracks":
         # Past the stock byte ceiling, but the card's firmware has the
@@ -3110,6 +3231,8 @@ def main():
                         help=argparse.SUPPRESS)
     common.add_argument("--unsafe-queue", action="store_true",
                         default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--confirmed-reader", default=argparse.SUPPRESS,
+                        metavar="DISK", help=argparse.SUPPRESS)
     parser.add_argument("--unsafe-queue", action="store_true", default=False,
                         help="proceed even if the FireWire host queue "
                              "settings are known-broken for the iPod")
@@ -3127,6 +3250,16 @@ def main():
     p_add.add_argument("files", nargs="*", metavar="path",
                        help="audio files or directories (scanned recursively); "
                             "prompts if omitted")
+    p_add.add_argument("--model", default=None,
+                       choices=sorted(library.MODEL_CLASS),
+                       help="which iPod this is; decides whether the 1st-3rd "
+                            "generation database limit applies when the "
+                            "iPod's SysInfo or firmware doesn't say")
+    p_add.add_argument("--usb-class", default=None,
+                       choices=list(library.CLASSES),
+                       help="the iPod class its USB id names (from the Mac "
+                            "app): stops the add if SysInfo, the firmware or "
+                            "--model disagree; never lifts a limit by itself")
 
     p_rm = sub.add_parser("rm", aliases=["remove", "delete", "erase"],
                           help="remove tracks", parents=[common])
@@ -3205,12 +3338,44 @@ def main():
     p_fe.add_argument("--yes", action="store_true",
                       help="don't ask before writing")
 
+    # FlashBack (the Mac app) passes this after the user typed CARD READER
+    # diskN for a disk the filter can't vouch for, together with its own
+    # disk access for that disk (FLASHPOD_RAW_FD). Without that descriptor
+    # it is an error, never a way past the confirmation.
+    for p in (p_fl, p_fe):
+        p.add_argument("--confirmed-reader", default=None, metavar="DISK",
+                       help=argparse.SUPPRESS)
+
+    p_disks = sub.add_parser(
+        "disks", help="list attached external disks and whether flashpod "
+                      "may write them (macOS)")
+    p_disks.add_argument("--json", action="store_true",
+                         help="machine-readable, for the FlashBack app")
+
     opts = parser.parse_args()
 
     # A regular file as the target -- `flash ipod.img`, `--raw ipod.img` -- is a
     # disk image: no root, and none of the device-only steps (platform/image.py).
     platform.use_image(opts.device if opts.command in ("flash", "fix-end")
                        else getattr(opts, "raw", None))
+
+    if opts.command == "disks":
+        return cmd_disks(opts.json)
+
+    reader = getattr(opts, "confirmed_reader", None)
+    if reader:
+        plat = platform.current()
+        if getattr(plat, "is_image", False):
+            print("flashpod: --confirmed-reader is for a disk, not an image "
+                  "file.", file=sys.stderr)
+            return 2
+        if not hasattr(plat, "_confirmed_pair"):
+            print("flashpod: --confirmed-reader is only used on macOS.",
+                  file=sys.stderr)
+            return 2
+        plat.confirmed_reader = reader
+        # exits unless the app's descriptor for that disk is live and open
+        plat._confirmed_pair(_bsd_name(reader))
 
     if opts.command == "burn":
         from . import burn
@@ -3420,7 +3585,9 @@ def main():
         files = opts.files
         if not files:
             files = prompt_for_paths(*_mounted_db_facts(mount))
-        rc = cmd_add(mount, files)
+        rc = cmd_add(mount, files, opts)
+        if rc == EXIT_NEED_MODEL:
+            return rc
         offer_eject(_device_for_mount(mount), rc)
         return rc
     except OSError as exc:

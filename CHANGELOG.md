@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased (FlashBack fixes)
+
+- macOS: a disk filter decides which disks flashpod writes (`flashpod
+  disks --json` lists them for the app). An iPod is written; any other
+  external disk only after the user types `CARD READER diskN`, or with the
+  app's `--confirmed-reader` and its disk access for that same disk. A bare
+  `--yes` no longer erases such a disk. Internal disks, SSDs, disk images
+  (except the CI simulated card's) and empty slots are refused. `add`,
+  `init`, `rm` and `rebuild` over `--raw` pass the same filter.
+- `add` knows the iPod's class: the 1st-3rd generation database limit is not
+  applied to a 4th generation or later iPod (from SysInfo, the card's
+  firmware or `--model`). Sources that disagree stop the add;
+  `--usb-class` (from the app) can only stop it. Past the limit with no
+  known class, `add` copies nothing and exits 3 (`need-model`).
+- 4th generation and later firmware is written by `flashpod.card` too.
+- `rm` deletes only under `iPod_Control/Music`.
+- A damaged iTunesDB with zero record lengths or impossible counts is
+  refused instead of read.
+- `fix-end` refuses when the two FAT copies disagree or the filesystem is
+  larger than its partition.
+- Firmware downloads go through one path and stop at the catalog's size;
+  unpacking stops at the firmware partition's size.
+- Raw `add` streams each file instead of reading it into memory.
+- The catalog marks a default firmware for every model.
+- `rust/` is an unfinished port, not built or tested in CI.
+
 ## 0.5.3 (2026-10-31)
 
 - flashpod 1.6 is now built from

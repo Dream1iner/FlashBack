@@ -39,9 +39,14 @@ enum AppleSyncAgents {
         if thawed { say?("Finder/Music iPod services are back on.") }
     }
 
-    /// At launch and quit: thaw them if an earlier run didn't get to.
-    static func recoverIfNeeded() {
-        if UserDefaults.standard.bool(forKey: flag) { resume() }
+    /// At launch and quit: thaw them if an earlier run didn't get to. A
+    /// FlashBack killed outright (kill -9, a crash) can't thaw them itself;
+    /// they stay paused until FlashBack is opened again, and that launch
+    /// says so in the log.
+    static func recoverIfNeeded(_ when: String = "launch") {
+        guard UserDefaults.standard.bool(forKey: flag) else { return }
+        ActivityLog.write("Finder/Music iPod services were still paused by an earlier FlashBack that didn't finish (\(when)): resuming them.")
+        resume { ActivityLog.write($0) }
     }
 
     private static func run(_ path: String, _ args: [String]) -> (Int32, String) {

@@ -182,6 +182,37 @@ def t_refuses_partition():
     raise AssertionError("validate_target accepted a partition")
 
 
+def t_disks_report():
+    """`flashpod disks --json`'s list: only `diskutil list external physical`
+    disks (a CI runner has none; its cryptex images must not show up), each
+    with a decision."""
+    want = set(macos.external_physical_disks())
+    got = macos.MacOSPlatform().disks_report()
+    assert set(d["id"] for d in got) == want, (got, want)
+    for d in got:
+        assert d["decision"] in ("allow", "confirm", "deny"), d
+
+
+def t_iokit_facts():
+    """IOKit through ctypes works on this macOS: the boot disk's ancestors
+    come back with their classes (the disk filter reads USB ids this way)."""
+    from flashpod.platform import macos_iokit
+    boot = sorted(_boot_disks_from_diskutil())
+    facts = macos_iokit.disk_facts(boot[0])
+    assert facts.get("io_classes"), facts
+    assert facts["io_classes"][0].endswith("Media") or "Media" in \
+        facts["io_classes"][0], facts["io_classes"][:3]
+    print("      %s: %s" % (boot[0], " < ".join(facts["io_classes"][:6])))
+
+
+def t_boot_disk_denied():
+    from flashpod import diskallow
+    boot = sorted(_boot_disks_from_diskutil())
+    for b in boot:
+        dec, why = diskallow.decide(macos.disk_facts(b))
+        assert dec == diskallow.DENY, (b, dec, why)
+
+
 print("macOS backend test (live diskutil)")
 for name, fn in [
     ("diskutil list physical -plist", t_list_physical),
@@ -192,6 +223,9 @@ for name, fn in [
     ("fat_disk_candidates()", t_fat_candidates),
     ("validate_target refuses the boot disk", t_refuses_boot_disk),
     ("validate_target refuses a partition", t_refuses_partition),
+    ("disks_report() = external physical", t_disks_report),
+    ("IOKit facts through ctypes", t_iokit_facts),
+    ("the disk filter denies the boot disk", t_boot_disk_denied),
 ]:
     check(name, fn)
 

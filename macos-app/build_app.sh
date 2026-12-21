@@ -29,11 +29,13 @@ if [ "$SKIP_ENGINE" = 0 ] || [ ! -x build/engine/flashpod ]; then
     if [ ! -x .venv/bin/python ]; then
         python3 -m venv .venv
     fi
-    .venv/bin/pip install --quiet --upgrade pip
-    # Only the dependencies: the engine is built from the source in this repo.
-    # An installed copy of flashpod in the venv would shadow it (and pip
-    # doesn't reinstall while the version number stays the same).
-    .venv/bin/pip install --quiet pyinstaller mutagen
+    # Only the dependencies, each pinned to the hashes in requirements.txt
+    # (pyinstaller, mutagen and everything they pull in): nothing unpinned is
+    # downloaded into the build. pip itself is the venv's own, not upgraded.
+    # The engine is built from the source in this repo: an installed copy of
+    # flashpod in the venv would shadow it (and pip doesn't reinstall while
+    # the version number stays the same).
+    .venv/bin/pip install --quiet --require-hashes -r requirements.txt
     .venv/bin/pip uninstall --quiet --yes flashpod 2>/dev/null || true
     (cd "$REPO" && "$HERE/.venv/bin/pyinstaller" --noconfirm --clean --log-level WARN \
         --distpath "$HERE/build/engine" --workpath "$HERE/build/pyinstaller" flashpod.spec)

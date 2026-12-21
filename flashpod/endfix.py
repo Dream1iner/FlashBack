@@ -73,6 +73,16 @@ def plan(f, total_sectors, tail=layout.TAIL_RESERVE):
     fatsz, = struct.unpack_from("<I", boot, 36)
     fsinfo_sec, backup_sec = struct.unpack_from("<HH", boot, 48)
     data_start = reserved + nfats * fatsz
+    # The filesystem must fit the partition the table gives it: a tot32
+    # larger than the partition (or zero) means the table and the boot
+    # sector disagree, and shrinking either would be a guess.
+    if not tot32 or tot32 > length:
+        raise EndFixError("the filesystem's size (%d sectors) doesn't match "
+                          "its partition (%d sectors); nothing was changed"
+                          % (tot32, length))
+    if nfats < 1 or not fatsz or data_start >= tot32:
+        raise EndFixError("the FAT32 boot sector is damaged; nothing was "
+                          "changed")
 
     new_total = min(tot32, new_length)
     old_clusters = (tot32 - data_start) // spc
@@ -87,6 +97,16 @@ def plan(f, total_sectors, tail=layout.TAIL_RESERVE):
         fat_start = start + reserved
         lo, hi = first * 4 // SECTOR, last * 4 // SECTOR
         fat = _read(f, fat_start + lo, hi - lo + 1)
+        # Every copy of the FAT must agree on the clusters to be cut off: a
+        # second copy that says otherwise is a damaged filesystem, and
+        # checking only the first would trust whichever is wrong.
+        for copy in range(1, nfats):
+            other = _read(f, fat_start + copy * fatsz + lo, hi - lo + 1)
+            if other != fat:
+                raise EndFixError(
+                    "the two copies of the FAT disagree at the end of the "
+                    "card; nothing was changed (check the card with a disk "
+                    "utility first)")
         base = lo * SECTOR
         for c in range(first, last + 1):
             entry, = struct.unpack_from("<I", fat, c * 4 - base)

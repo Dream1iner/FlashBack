@@ -40,6 +40,102 @@ def _db_size_limit():
     return IPOD_DB_SIZE_LIMIT
 
 
+#: The two database-limit classes. Not the exact model: what decides the
+#: limit is the firmware family. 1G, 2G and 3G (PP5002) load the byte
+#: budget above; 4G, photo and 5G (PP502x) don't have it.
+CLASS_1G3G = "1g-3g"
+CLASS_4G = "4g+"
+CLASSES = (CLASS_1G3G, CLASS_4G)
+
+#: The catalog's model ids by class.
+MODEL_CLASS = {"1G": CLASS_1G3G, "2G": CLASS_1G3G, "3G": CLASS_1G3G,
+               "4G": CLASS_4G, "photo": CLASS_4G, "5G": CLASS_4G}
+
+#: Apple model numbers (the last four characters of SysInfo's ModelNumStr)
+#: by generation: the same table as the app's ModelDetector.fromSysInfo.
+SYSINFO_MODELS = {
+    "8513": "1G", "8541": "1G", "8697": "1G", "8709": "1G",
+    "8737": "2G", "8740": "2G", "8738": "2G", "8741": "2G",
+    "8976": "3G", "8946": "3G", "9460": "3G", "9244": "3G", "8948": "3G",
+    "9245": "3G",
+    "9282": "4G", "9268": "4G", "9787": "4G",
+    "9585": "photo", "9586": "photo",
+    "A002": "5G", "A146": "5G",
+}
+
+
+def model_class(model):
+    """The limit class of a catalog model id (1G ... 5G), or None."""
+    return MODEL_CLASS.get(model)
+
+
+def sysinfo_model(text):
+    """The catalog model id SysInfo's ModelNumStr names, or None (no such
+    line, or a number not in :data:`SYSINFO_MODELS`: an unknown number is
+    treated as no SysInfo at all)."""
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep or key.strip() != "ModelNumStr":
+            continue
+        value = value.strip()
+        if len(value) < 4:
+            return None
+        return SYSINFO_MODELS.get(value[-4:].upper())
+    return None
+
+
+def sysinfo_class_at(mount):
+    """The limit class from iPod_Control/Device/SysInfo on the volume
+    mounted at ``mount``, or None."""
+    path = os.path.join(mount, "iPod_Control", "Device", "SysInfo")
+    try:
+        with open(path, "rb") as f:
+            text = f.read(64 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return None
+    return model_class(sysinfo_model(text))
+
+
+class ClassMismatch(ValueError):
+    """Two sources disagree on the iPod's limit class: the sync stops."""
+
+    def __init__(self, a, b):
+        self.a, self.b = a, b       # (source, class) each
+        ValueError.__init__(
+            self, "%s says %s but %s says %s" % (a[0], _class_words(a[1]),
+                                                 b[0], _class_words(b[1])))
+
+
+def _class_words(cls):
+    return {CLASS_1G3G: "a 1st-3rd generation iPod",
+            CLASS_4G: "a 4th generation or later iPod"}.get(cls, cls)
+
+
+def resolve_class(sysinfo=None, osos=None, usb=None, model=None):
+    """The iPod's database-limit class for an add, from what is known:
+    ``sysinfo`` (the volume's SysInfo), ``osos`` (the card's firmware, read
+    by the engine itself), ``usb`` (``add --usb-class``, the app's reading
+    of the USB id) and ``model`` (an explicit ``add --model``). Each is a
+    class or None.
+
+    Any two that are known and disagree raise :class:`ClassMismatch`: the
+    sync stops, whatever FLASHPOD_DB_LIMIT says. The class returned is the
+    one that may lift the 1G limit: SysInfo's or osos's, else the explicit
+    model's. ``usb`` never sets it -- the engine can't check it, so on its
+    own it must not lift a limit -- and None comes back when only ``usb``
+    (or nothing) is known."""
+    known = [(name, cls) for name, cls in (("SysInfo", sysinfo),
+                                           ("the firmware", osos),
+                                           ("the USB id", usb),
+                                           ("the chosen model", model))
+             if cls]
+    for i in range(len(known)):
+        for j in range(i + 1, len(known)):
+            if known[i][1] != known[j][1]:
+                raise ClassMismatch(known[i], known[j])
+    return sysinfo or osos or model or None
+
+
 def _projected_db_size(lib, new_tracks):
     """Serialized iTunesDB size after adding ``new_tracks`` to ``lib``."""
     tmp = itunesdb.Library(lib.name)
@@ -215,7 +311,7 @@ class Ceiling(object):
         return iter((self.limit, self.projected, self.fit))
 
 
-def ceiling(lib, new_tracks, fixed=None):
+def ceiling(lib, new_tracks, fixed=None, ipod_class=None):
     """The iTunesDB size check for adding ``new_tracks`` to ``lib``.
 
     Stock 1G/2G firmware shows zero songs past ~3.78 MB of iTunesDB, so the
@@ -226,9 +322,15 @@ def ceiling(lib, new_tracks, fixed=None):
     projection passes the byte limit (reading can cost a sudo prompt and,
     over FireWire, time) and never when FLASHPOD_DB_LIMIT is set, which is
     taken at its word. Returns a :class:`Ceiling`; ``fit`` is all of
-    ``new_tracks`` when they fit."""
+    ``new_tracks`` when they fit.
+
+    ``ipod_class`` is :func:`resolve_class`'s answer: CLASS_4G drops the
+    byte limit (that firmware has none), CLASS_1G3G and None keep it.
+    FLASHPOD_DB_LIMIT, when set, is taken at its word either way."""
     limit = _db_size_limit()
     n = len(new_tracks)
+    if ipod_class == CLASS_4G and "FLASHPOD_DB_LIMIT" not in os.environ:
+        return Ceiling(None, 0, None, n, None)
     if not limit:
         # disabled: don't even serialize (it draws random ids, and the CLI's
         # output has always been reproducible without that draw)

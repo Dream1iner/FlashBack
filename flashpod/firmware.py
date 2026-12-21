@@ -22,18 +22,46 @@ def load_firmware(path):
     with open(path, "rb") as f:
         head = f.read(2)
     if head == b"PK":                          # .ipsw (a zip of Firmware-*)
-        zf = zipfile.ZipFile(path)
-        name = next(n for n in zf.namelist()
-                    if os.path.basename(n).startswith("Firmware"))
-        data = zf.read(name)
+        with zipfile.ZipFile(path) as zf:
+            info = next((i for i in zf.infolist()
+                         if os.path.basename(i.filename).startswith("Firmware")),
+                        None)
+            if info is None:
+                raise ValueError("no Firmware-* image in %s"
+                                 % os.path.basename(path))
+            with zf.open(info) as f:
+                data = _read_capped(f)
     elif head == b"\x1f\x8b":                  # .bin.gz
         with gzip.open(path, "rb") as f:
-            data = f.read()
+            data = _read_capped(f)
     else:                                      # raw Firmware-* image
-        data = open(path, "rb").read()
+        with open(path, "rb") as f:
+            data = _read_capped(f)
     data = fixup_directories(data)
     validate_firmware(data)
     return data
+
+
+#: Most bytes an image may unpack to: the firmware partition, plus a little
+#: so the size error below is validate_firmware's, worded for the user.
+#: A crafted .ipsw or .gz can claim gigabytes; nothing past this is read.
+_UNPACK_LIMIT = FW_BLOCKS * SECTOR + 64 * 1024
+
+
+def _read_capped(f, limit=_UNPACK_LIMIT):
+    # In 1 MiB pieces: one read(limit + 1) would allocate a 32 MiB buffer
+    # up front for an image of a few MiB.
+    parts, got = [], 0
+    while got <= limit:
+        piece = f.read(min(1 << 20, limit + 1 - got))
+        if not piece:
+            break
+        parts.append(piece)
+        got += len(piece)
+    if got > limit:
+        raise ValueError("firmware image unpacks to more than the %d MiB "
+                         "firmware partition" % (FW_BLOCKS * SECTOR >> 20))
+    return b"".join(parts)
 
 
 def walk_directory(fw, base):
@@ -227,23 +255,13 @@ PP502X_OSOS_ADDR = 0x10000000     # osos of 4th generation and later
 
 
 def check_writable(fw):
-    """1.0 writes firmware for 1st to 3rd generation iPods only. 4th
-    generation and later (PP502x: osos at 0x10000000) are read-only until a
-    written card has booted on one (David, 2026-10-29): inspect and extract
-    still read them; card writes refuse them (ValueError). Mirrors the Rust
-    core's firmware::check_writable."""
-    if len(fw) < 0x10c or fw[0x100:0x104] != b"]ih[":
-        return          # validate_firmware's to refuse
-    ptr, = struct.unpack_from("<I", fw, 0x104)
-    for _off, typ, f in walk_directory(fw, ptr + 0x200):
-        if typ == b"osos":
-            if f[3] == PP502X_OSOS_ADDR:
-                raise ValueError(
-                    "this firmware is for a 4th-generation or later iPod "
-                    "(osos at 0x%08x); this version of flashpod doesn't write "
-                    "those yet (untested on hardware). inspect and firmware "
-                    "extract still read them." % f[3])
-            return
+    """Whether flashpod writes ``fw`` to a card: every generation whose image
+    passes validate_firmware -- 1st to 3rd (PP5002, format 2) and 4th
+    generation and later (PP502x, format 3; a 4G booted from a card written
+    this way, 2026-12). Raises ValueError for an image that doesn't
+    validate. The Rust core's firmware::check_writable is not kept in step
+    (rust/ is not part of FlashBack)."""
+    validate_firmware(fw)
 
 #: Where 1.5 keeps its version, as a word (0x01508000 = "1.5"): osos offset of
 #: vaddr 0x2803174c (openpod firmware session, bridge #1083). The 1.6 version
@@ -452,3 +470,27 @@ def describe_installed(read, catalog=None):
     out["fixes"] = fixes_present(payload, osos["addr"], aupd=aupd_code) \
         if osos["addr"] == PP5002_OSOS_ADDR else None
     return out
+
+
+#: The database-limit class an osos load address names (library.CLASS_*).
+OSOS_CLASS = {PP5002_OSOS_ADDR: "1g-3g", PP502X_OSOS_ADDR: "4g+"}
+
+
+def osos_class(read):
+    """"1g-3g" or "4g+" from the osos load address of the firmware on a card
+    (``read(offset, n)`` over its firmware partition), or None when there is
+    no firmware volume, no osos, or an address that names neither. Reads
+    the header and the directory only."""
+    try:
+        if read(0, 4) != b"{{~~":
+            return None
+        hdr = read(0x100, 0x10)
+        if hdr[0:4] != b"]ih[":
+            return None
+        ptr, = struct.unpack_from("<I", hdr, 4)
+        for _off, typ, f in walk_directory(read(ptr + 0x200, 10 * 40), 0):
+            if typ == b"osos":
+                return OSOS_CLASS.get(f[3])
+    except (OSError, ValueError, struct.error):
+        return None
+    return None

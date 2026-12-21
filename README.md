@@ -15,6 +15,11 @@ FlashBack uses [flashpod](https://github.com/davidbarnhart/flashpod) by
 David Barnhart as its engine. The flashpod command-line tool is also in
 this repository. Its manual is in [FLASHPOD.md](FLASHPOD.md).
 
+The app and the command-line tool are built from the Python code in
+`flashpod/`. The `rust/` folder holds an unfinished port of flashpod to
+Rust. It does not work, FlashBack does not use it, and CI does not build
+it.
+
 ## Contents
 
 - [Requirements](#requirements)
@@ -103,15 +108,35 @@ a branch, for example the branch of a pull request, enter
 
 1. Put the card in a card reader. Or connect the iPod to the Mac.
 2. In the left column, select the card.
-3. Make sure that the **iPod** field shows the correct model. If the app
+3. If the app shows a **Card Reader** section, click **Confirm Card
+   Reader…**. Make sure that the disk is a card reader with the card in
+   it, not a USB flash drive or a drive. Type the text that the app shows,
+   for example `CARD READER disk6`, and click **Continue**. See
+   [Which disks the app writes](#which-disks-the-app-writes).
+4. Make sure that the **iPod** field shows the correct model. If the app
    cannot find the model, select it.
-4. Make sure that the **Firmware** field shows the firmware that you want.
+5. Make sure that the **Firmware** field shows the firmware that you want.
    The app shows only firmware for the selected model.
-5. Click **Erase and Set Up…**.
-6. Read the message. Click **Erase**.
-7. Enter your password or use Touch ID.
-8. Wait until the status light is green and shows **Done**.
-9. Put the card in the iPod. Start the iPod one time.
+6. Click **Erase and Set Up…**.
+7. Read the message. Click **Erase**.
+8. Enter your password or use Touch ID.
+9. Wait until the status light is green and shows **Done**.
+10. Put the card in the iPod. Start the iPod one time.
+
+### Which disks the app writes
+
+The app shows only external disks. The flashpod engine decides for each
+disk if the app can write to it:
+
+- An iPod (by its USB ID or, on FireWire, its name) and a card that
+  flashpod already prepared: the app writes to it.
+- Any other external disk with a card or media in it: the app writes to it
+  only after you type `CARD READER diskN`. macOS shows a card reader and a
+  USB flash drive in the same way, so the app cannot tell them apart. The
+  confirmation is for that disk only. It stops when you select another
+  disk, or when the disk changes.
+- Internal disks, solid-state drives, disk images and empty card reader
+  slots: the app does not show them.
 
 ### Restore a 5th generation iPod
 
@@ -133,8 +158,18 @@ You can add music only after the iPod starts from the card one time.
 2. In the left column, select the iPod.
 3. Click **Sync Music…**.
 4. Select the music files or folders. Click **Sync**.
-5. Wait until the status light is green and shows **Done**.
-6. Click the eject button next to the iPod in the left column.
+5. If the app asks **Which iPod is this?**, select the iPod model and click
+   **Continue Sync**. See the note below.
+6. Wait until the status light is green and shows **Done**.
+7. Click the eject button next to the iPod in the left column.
+
+The 1st, 2nd and 3rd generation iPods show an empty library when the music
+database is larger than about 3.6 MB (about 6,000 songs). The 4th
+generation and later iPods do not have this limit. The app reads the
+model from the `SysInfo` file of the iPod or from the firmware on the card.
+If it cannot find the model and the library is larger than the limit, it
+copies nothing and asks you for the model. A card that you prepared some
+minutes ago has no `SysInfo` file yet, so the app asks one time.
 
 The app adds MP3, AAC (`.m4a`, `.m4b`, `.aac`), WAV and AIFF files. FLAC
 plays only on the flashpod 1.6 firmware for the 1st and 2nd generation
@@ -179,7 +214,7 @@ write to a disk.
 | Writes to a card or iPod | Administrator authorization (password or Touch ID) through the macOS `authopen` tool | To prepare a card, add music without a mounted volume, or repair the disk end, the app must write directly to the disk. `authopen` gives the app access to that one disk only. The app asks again for each task. |
 | Unmounts and ejects disks | None | The app uses `diskutil`. External disks do not need administrator authorization. |
 | Stops automatic mounting of some iPods | None | When an iPod has the extra-sector problem, the app stops macOS from mounting it. This prevents the disconnect. This applies only while the app is open. |
-| Pauses `AMPDevicesAgent` and `AMPDeviceDiscoveryAgent` | None | These macOS services let Finder and Music connect to iPods. They can interrupt a write. The app pauses them during a task and starts them again after the task. If the app stops unexpectedly, it starts them again when you open it the next time. |
+| Pauses `AMPDevicesAgent` and `AMPDeviceDiscoveryAgent` | None | These macOS services let Finder and Music connect to iPods. They can interrupt a write. The app pauses them during a task and starts them again after the task. If the app quits, it starts them again. If the app is stopped by force (for example `kill -9`) or crashes during a task, the services stay paused until you open FlashBack again; it then starts them and writes this in the log. |
 | Reads the iPod model | None | The app reads the USB product ID of the iPod or the `SysInfo` file on the card. |
 | Takes an image of its own window | None | The theme animation uses an image of the FlashBack window only. The app does not record the screen. |
 

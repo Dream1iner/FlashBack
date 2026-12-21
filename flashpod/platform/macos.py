@@ -62,9 +62,7 @@ def _granted_fd(dev):
     want = os.environ.get("FLASHPOD_RAW_DEV")
     if not fd or not want:
         return None
-    def norm(d):
-        return _whole_disk(d).lstrip("r")
-    if norm(dev) != norm(want):
+    if _bsd_whole(dev) != _bsd_whole(want):
         return None
     try:
         return int(fd)
@@ -114,32 +112,282 @@ def _system_whole_disks():
     return out
 
 
+def _bsd_whole(dev):
+    """/dev/rdisk6s2, /dev/disk6, rdisk6, disk6 -> disk6."""
+    name = os.path.basename(dev)
+    if name.startswith("rdisk"):
+        name = name[1:]
+    return _whole_disk(name)
+
+
+def _fd_live(fd):
+    import fcntl
+    try:
+        fcntl.fcntl(fd, fcntl.F_GETFD)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _env_fd():
+    """FLASHPOD_RAW_FD as a live descriptor number with FLASHPOD_RAW_DEV set
+    beside it, else None."""
+    fd = os.environ.get("FLASHPOD_RAW_FD")
+    if not fd or not os.environ.get("FLASHPOD_RAW_DEV"):
+        return None
+    try:
+        fd = int(fd)
+    except ValueError:
+        return None
+    return fd if _fd_live(fd) else None
+
+
+def _fd_is_disk(fd, bsd):
+    """Whether descriptor ``fd`` is open on whole disk ``bsd`` (its raw or
+    buffered node): compared by device number, not by what the environment
+    says."""
+    try:
+        have = os.fstat(fd).st_rdev
+    except OSError:
+        return False
+    for node in ("/dev/r" + bsd, "/dev/" + bsd):
+        try:
+            if os.stat(node).st_rdev == have:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def external_physical_disks():
+    """Whole-disk ids of the attached external physical disks: the same set
+    as `diskutil list external physical` (what the Mac app lists). Disk
+    images and synthesized APFS containers are not in it. Older diskutil
+    without those filters: every physical disk that isn't Internal."""
+    try:
+        pl = _diskutil_plist(["list", "external", "physical"])
+        return list(pl.get("WholeDisks") or [])
+    except OSError:
+        pass
+    try:
+        pl = _diskutil_plist(["list"])
+    except OSError:
+        return []
+    out = []
+    for d in pl.get("WholeDisks") or []:
+        try:
+            info = _diskutil_info("/dev/" + d)
+        except OSError:
+            continue
+        if info.get("Internal", info.get("DeviceInternal", True)):
+            continue
+        if str(info.get("VirtualOrPhysical") or "").lower() == "virtual":
+            continue
+        out.append(d)
+    return out
+
+
+def _hdiutil_images():
+    """`hdiutil info -plist`'s images, or [] when it can't be run."""
+    try:
+        out = subprocess.run(["hdiutil", "info", "-plist"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return []
+    if out.returncode != 0 or not out.stdout:
+        return []
+    try:
+        pl = plistlib.loads(out.stdout)
+    except Exception:                    # noqa: BLE001 - any parse failure
+        return []
+    return list(pl.get("images") or [])
+
+
+def image_facts(bsd, images):
+    """What diskallow.image_rule needs about the disk image that ``bsd``
+    belongs to, from ``images`` (`hdiutil info -plist`'s list), or None
+    when no attached image has this disk. See scripts/fixtures/hdiutil/
+    for the captured plists these keys come from."""
+    for img in images:
+        ents = img.get("system-entities") or []
+        devs = [os.path.basename(str(e.get("dev-entry") or "")) for e in ents]
+        if bsd not in devs:
+            continue
+        path = str(img.get("image-path") or "")
+        alias = str(img.get("image-alias") or "")
+        # The attach's whole disk: the shortest dev-entry, which every other
+        # entry of the attach (its partitions) extends. Synthesized APFS
+        # containers are separate attaches of their own whole disk, with a
+        # content-hint naming the container.
+        whole = min(devs, key=len) if devs else ""
+        ent = ents[devs.index(bsd)]
+        hint = str(ent.get("content-hint") or "")
+        return {
+            "owner_uid": img.get("owner-uid"),
+            "path": path,
+            "local": bool(path.startswith("/")
+                          and "://" not in path and "://" not in alias
+                          and not img.get("image-url")),
+            "writeable": bool(img.get("writeable")),
+            "image_type": str(img.get("image-type") or ""),
+            "raw_class": _raw_image_class(img),
+            "whole": bsd == whole and "apfs" not in hint.lower(),
+            "content_hint": hint,
+        }
+    return None
+
+
+def _raw_image_class(img):
+    """Whether hdiutil reports ``img`` as attached through the raw image
+    class (diskimage-class=CRawDiskImage), from the captured plist's keys."""
+    return str(img.get("image-type") or "").lower() in _RAW_IMAGE_TYPES
+
+
+#: hdiutil's image-type for a CRawDiskImage attach: "read/write" in the
+#: captured plist (scripts/fixtures/hdiutil/rw-info.plist). A UDIF image
+#: says "UDIF read-only compressed (zlib)" and the like (ro-info.plist);
+#: the system's cryptexes carry no image-type at all.
+_RAW_IMAGE_TYPES = ("read/write",)
+
+
+def disk_facts(bsd, info=None, images=None, sector0=False):
+    """Everything diskallow.decide uses about whole disk ``bsd``, read
+    without root (``info`` is its `diskutil info -plist` when the caller
+    has it). ``sector0=True`` adds sector 0 when this process may read it:
+    through the descriptor the Mac app handed over for this disk, or as
+    root."""
+    from . import macos_iokit
+    if info is None:
+        try:
+            info = _diskutil_info("/dev/" + bsd)
+        except OSError:
+            info = {}
+    io = {}
+    try:
+        io = macos_iokit.disk_facts(bsd)
+    except Exception:                    # noqa: BLE001 - unknown stays unknown
+        io = {}
+    bus = str(info.get("BusProtocol") or info.get("Bus") or "").strip()
+    virtual = str(info.get("VirtualOrPhysical") or "").lower() == "virtual"
+    facts = {
+        "id": bsd,
+        "size": int(info.get("TotalSize") or info.get("Size") or 0),
+        "bus": bus,
+        "internal": info.get("Internal", info.get("DeviceInternal")),
+        "solid_state": info.get("SolidState"),
+        "removable_media": info.get("RemovableMedia",
+                                    info.get("Removable")),
+        "media_name": str(info.get("MediaName")
+                          or info.get("IORegistryEntryName") or "").strip(),
+        "virtual": virtual,
+        "apfs_container": bool(info.get("APFSPhysicalStores"))
+        or str(info.get("Content") or "") == "Apple_APFS_Container",
+        "system": bsd in _system_whole_disks(),
+        "usb_vendor": io.get("usb_vendor"),
+        "usb_product": io.get("usb_product"),
+        "io_classes": io.get("io_classes") or [],
+        "lun_count": io.get("lun_count"),
+        "max_lun": io.get("max_lun"),
+        "icon": str((info.get("IOKitIcon") or {}).get("IOBundleResourceFile")
+                    or "") if isinstance(info.get("IOKitIcon"), dict) else "",
+        "image": None,
+        "sector0": None,
+    }
+    if virtual or bus.lower() == "disk image":
+        imgs = images if images is not None else _hdiutil_images()
+        facts["image"] = image_facts(bsd, imgs) or {}
+    if sector0:
+        facts["sector0"] = _read_sector0(bsd)
+    return facts
+
+
+def _read_sector0(bsd):
+    """Sector 0 of ``bsd`` if this process may read it, else None."""
+    fd = _env_fd()
+    if fd is not None and _fd_is_disk(fd, bsd):
+        try:
+            return os.pread(fd, SECTOR, 0)
+        except OSError:
+            return None
+    if os.geteuid() != 0:
+        return None
+    try:
+        raw = os.open("/dev/r" + bsd, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        return os.pread(raw, SECTOR, 0)
+    except OSError:
+        return None
+    finally:
+        os.close(raw)
+
+
+def _json_snapshot(snap):
+    """diskallow.snapshot with JSON-safe values (lists stay lists)."""
+    return {k: (list(v) if isinstance(v, tuple) else v)
+            for k, v in snap.items()}
+
+
 class MacOSPlatform(Platform):
     name = "macos"
 
     # -- privilege --------------------------------------------------------
     def is_admin(self):
-        # A disk handed over by the Mac app (see _granted_fd) is enough.
-        return os.geteuid() == 0 or bool(os.environ.get("FLASHPOD_RAW_FD"))
+        # A disk handed over by the Mac app (see _granted_fd) is enough --
+        # when the descriptor is really open and names its disk. Which disk
+        # isn't known yet here; validate_target and open_raw check that.
+        return os.geteuid() == 0 or _env_fd() is not None
 
     def privilege_hint(self):
         return "Run with sudo to write to a disk."
 
     # -- device discovery / selection -------------------------------------
     def _external_disks(self):
-        """List external/removable whole-disk identifiers (e.g. 'disk2')."""
-        pl = _diskutil_plist(["list", "physical"])
-        ids = pl.get("WholeDisks") or []
+        """External whole disks the filter doesn't deny, as (id, info):
+        the same set and the same decision as `flashpod disks --json`."""
+        from .. import diskallow
+        images = None
         out = []
-        for d in ids:
+        for d in external_physical_disks():
             try:
                 info = _diskutil_info("/dev/" + d)
             except OSError:
                 continue
-            internal = info.get("Internal", info.get("DeviceInternal", True))
-            if internal:
+            facts = disk_facts(d, info, images)
+            decision, _why = diskallow.decide(facts)
+            if decision == diskallow.DENY:
                 continue
+            info = dict(info)
+            info["FlashpodDecision"] = decision
             out.append((d, info))
+        return out
+
+    def disks_report(self):
+        """`flashpod disks`: every external physical whole disk with the
+        filter's decision. Not root: no sector 0 is read."""
+        from .. import diskallow
+        out = []
+        for d in external_physical_disks():
+            try:
+                info = _diskutil_info("/dev/" + d)
+            except OSError:
+                continue
+            facts = disk_facts(d, info)
+            decision, why = diskallow.decide(facts)
+            out.append({
+                "id": d,
+                "decision": decision,
+                "reasons": why,
+                "size": facts["size"],
+                "mediaName": facts["media_name"],
+                "busProtocol": facts["bus"],
+                "removableMedia": facts["removable_media"],
+                "usbVendor": facts["usb_vendor"],
+                "usbProduct": facts["usb_product"],
+                "lunCount": facts["lun_count"],
+                "snapshot": _json_snapshot(diskallow.snapshot(facts)),
+            })
         return out
 
     def choose_device(self):
@@ -153,8 +401,11 @@ class MacOSPlatform(Platform):
                 size = int(info.get("TotalSize") or info.get("Size") or 0)
                 name = (info.get("MediaName") or info.get("IORegistryEntryName")
                         or "").strip() or "disk"
-                print("  [%d] /dev/%-7s  %10s  %s" %
-                      (i, d, ipod_flash.fmt_size(size), name), file=sys.stderr)
+                tag = "" if info.get("FlashpodDecision") != "confirm" \
+                    else "  (needs CARD READER confirmation)"
+                print("  [%d] /dev/%-7s  %10s  %s%s" %
+                      (i, d, ipod_flash.fmt_size(size), name, tag),
+                      file=sys.stderr)
             print(file=sys.stderr)
 
         def to_path(item):
@@ -215,13 +466,103 @@ class MacOSPlatform(Platform):
         # container, which ParentWholeDisk alone does not name.
         if _whole_disk(dev) in _system_whole_disks():
             sys.exit(color("refusing: %s backs the running system." % dev, red))
+        self.check_write_admission(dev, assume_yes=self._assume_yes,
+                                   dry_run=dry_run)
+
+    #: set by ipod_flash.flash / cmd_fix_end before validate_target
+    _assume_yes = False
+
+    def check_write_admission(self, dev, assume_yes=False, dry_run=False):
+        """The disk filter (flashpod.diskallow), at the moment of writing.
+
+        deny: refused. allow: written. confirm: written only with
+        ``--confirmed-reader diskN`` AND the Mac app's live descriptor for
+        that same disk (FLASHPOD_RAW_FD), or -- on a terminal, without
+        --yes -- after the user types CARD READER diskN. A bare --yes
+        never writes a confirm disk. A handed-over descriptor must be this
+        disk's: otherwise nothing is opened behind its back."""
+        from .. import diskallow
+        from .. import ipod_flash
+        color, red = ipod_flash.color, ipod_flash.C_RED
+        bsd = _bsd_whole(dev)
+        if os.environ.get("FLASHPOD_RAW_FD"):
+            fd = _env_fd()
+            if fd is None or _granted_fd(dev) is None or \
+                    not _fd_is_disk(fd, bsd):
+                sys.exit(color(
+                    "refusing: the disk access handed over (FLASHPOD_RAW_FD "
+                    "for %s) is not a live descriptor of %s."
+                    % (os.environ.get("FLASHPOD_RAW_DEV") or "?", bsd), red))
+        pair = self._confirmed_pair(bsd)
+        facts = disk_facts(bsd, sector0=True)
+        decision, why = diskallow.write_check(facts)
+        what = "%s (%s, %s)" % (bsd, facts["media_name"] or "no name",
+                                ipod_flash.fmt_size(facts["size"]))
+        if decision == diskallow.DENY:
+            sys.exit(color("refusing %s: %s." % (what, "; ".join(why)), red))
+        if decision == diskallow.ALLOW or pair:
+            return
+        # confirm
+        print(color("\n  %s is not known to be an iPod or a card reader: %s."
+                    % (what, "; ".join(why)), ipod_flash.C_YEL),
+              file=sys.stderr)
+        if dry_run:
+            print("  (dry run: a real run asks you to type CARD READER %s)"
+                  % bsd, file=sys.stderr)
+            return
+        if assume_yes or not sys.stdin.isatty():
+            sys.exit(color(
+                "refusing %s without a typed confirmation: run it on a "
+                "terminal without --yes and type CARD READER %s, or use the "
+                "FlashBack app." % (bsd, bsd), red))
+        print("  Continue only if it is a card reader with a card in it -- "
+              "not a USB stick,\n  not a drive.", file=sys.stderr)
+        want = "CARD READER %s" % bsd
+        try:
+            got = input(color('  Type "%s" to continue: ' % want, red)).strip()
+        except (EOFError, KeyboardInterrupt):
+            got = ""
+        if got != want:
+            sys.exit("Confirmation did not match. Aborted.")
+
+    def _confirmed_pair(self, bsd):
+        """True when --confirmed-reader names ``bsd`` and the Mac app's live
+        descriptor is open on that same disk. --confirmed-reader without
+        that descriptor is an error, not a skipped confirmation."""
+        want = self.confirmed_reader
+        if not want:
+            return False
+        from .. import ipod_flash
+        fd = _env_fd()
+        if (_bsd_whole(want) != bsd or fd is None
+                or _bsd_whole(os.environ.get("FLASHPOD_RAW_DEV", "")) != bsd
+                or not _fd_is_disk(fd, bsd)):
+            sys.exit(ipod_flash.color(
+                "--confirmed-reader %s needs the disk access FlashBack hands "
+                "over for that same disk (a live FLASHPOD_RAW_FD of %s)."
+                % (want, bsd), ipod_flash.C_RED))
+        return True
 
     # -- mutation around the raw write ------------------------------------
     def unmount_all(self, dev, dry):
+        """`diskutil unmountDisk`; raises OSError with diskutil's reason
+        when it fails (a busy volume), so nothing is written under a mount."""
         if dry:
             return
-        subprocess.run(["diskutil", "unmountDisk", "/dev/" + _whole_disk(dev)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = subprocess.run(["diskutil", "unmountDisk",
+                              "/dev/" + _whole_disk(dev)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if res.returncode != 0:
+            why = res.stdout.decode("utf-8", "replace").strip()
+            if self.device_mountpoints(dev):
+                raise OSError("diskutil unmountDisk %s failed: %s"
+                              % (_whole_disk(dev), why))
+            # nothing is left mounted, whatever diskutil's exit code says
+            # (an iPod can power down as its last volume goes): say so and
+            # go on
+            print("flashpod: diskutil unmountDisk %s: %s (nothing is left "
+                  "mounted)" % (_whole_disk(dev), why or "failed"),
+                  file=sys.stderr)
 
     def wipe_signatures(self, dev, dry):
         return  # the raw zeroing in write_layout is enough on macOS
@@ -268,6 +609,12 @@ class MacOSPlatform(Platform):
         if os.path.isfile(dev):
             return open(dev, mode)
         fd = _granted_fd(dev)
+        if fd is None and os.environ.get("FLASHPOD_RAW_FD"):
+            # Access was handed over for one disk: never open another (or
+            # this one) behind its back, even as root.
+            raise PermissionError(
+                "disk access was handed over for %s, not %s"
+                % (os.environ.get("FLASHPOD_RAW_DEV") or "another disk", dev))
         if fd is not None:
             # A dup per open: AlignedRawIO seeks before every read and write,
             # so handles sharing the file offset don't disturb each other.

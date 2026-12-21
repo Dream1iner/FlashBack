@@ -28,6 +28,24 @@ IMAGE_MAX_XFER = 2048
 FAT_TYPES = (0x0b, 0x0c)
 
 
+def music_location_parts(location):
+    """The path components of an iTunesDB ``location`` (":iPod_Control:Music:
+    F00:fp000001.mp3") that ``rm`` may delete, or raise OSError.
+
+    A location is data read off the card, so it can name anything: an empty
+    component, ``.``/``..`` or a path outside iPod_Control/Music is refused
+    here rather than resolved against the mount or the FAT. The leading
+    colons are stripped first, as every location has one."""
+    parts = location.lstrip(":").split(":")
+    if any(p in ("", ".", "..") or "/" in p or "\\" in p for p in parts):
+        raise OSError("refusing to remove %r: not a plain path" % location)
+    if len(parts) < 3 or [p.lower() for p in parts[:2]] != ["ipod_control",
+                                                            "music"]:
+        raise OSError("refusing to remove %r: outside iPod_Control/Music"
+                      % location)
+    return parts
+
+
 def find_fat_partition(boot):
     """Given sector 0 of a disk, return the start LBA of its FAT data
     partition, 0 if sector 0 is itself a FAT boot sector (a bare partition),
@@ -209,22 +227,22 @@ class RawTarget:
             if not self.fs.exists(dst):
                 break
         t_setup = time.monotonic()
+        # Streamed a cluster at a time, its size from stat: a long recording
+        # is never read into memory whole.
         with open(src, "rb") as f:
-            data = f.read()
-        t_read = time.monotonic()
-        self.fs.write_file(dst, data, progress=progress)
+            size = os.fstat(f.fileno()).st_size
+            self.fs.write_stream(dst, f, size, progress=progress)
         if timing:
-            print("[timing] %s: setup %.2fs  source-read %.2fs  "
-                  "card-write %.2fs"
-                  % (os.path.basename(src), t_setup - t0, t_read - t_setup,
-                     time.monotonic() - t_read), file=sys.stderr)
+            print("[timing] %s: setup %.2fs  stream+card-write %.2fs"
+                  % (os.path.basename(src), t_setup - t0,
+                     time.monotonic() - t_setup), file=sys.stderr)
         return ":".join(["", "iPod_Control", "Music", fdir, name])
 
     # -- rm ----------------------------------------------------------------
     def remove_location(self, location):
         if not location:
             return
-        path = "/".join(p for p in location.split(":") if p)
+        path = "/".join(music_location_parts(location))
         if self.fs.exists(path):
             self.fs.remove(path)
 
@@ -325,7 +343,18 @@ class MountTarget(object):
     def remove_location(self, location):
         if not location:
             return
-        path = self._path(location)
+        path = os.path.join(self.mount, *music_location_parts(location))
+        # The components are plain names, but a symlink on the volume could
+        # still lead out: the real path must stay under Music/.
+        music = os.path.join(os.path.realpath(self.mount), "iPod_Control",
+                             "Music")
+        # (lower-cased: FAT has no case, so iPod_Control may be spelled
+        # otherwise on the volume)
+        real = os.path.normcase(os.path.realpath(path)).lower()
+        music = os.path.normcase(music).lower()
+        if os.path.commonpath([real, music]) != music or real == music:
+            raise OSError("refusing to remove %r: resolves outside "
+                          "iPod_Control/Music" % location)
         if os.path.exists(path):
             os.unlink(path)
 

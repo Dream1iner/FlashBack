@@ -104,14 +104,37 @@ def load_manifest():
                                   reason="manifest")
 
 
-def local_path(entry):
+#: Most bytes a download may bring when the catalog entry names no size.
+#: Every catalog entry has one today; this is the ceiling for one that
+#: doesn't (the largest stock .ipsw is well under it).
+MAX_DOWNLOAD = 64 << 20
+
+
+def _shipped_path(entry):
+    return os.path.join(resources.firmware_dir(), entry["file"])
+
+
+def _cached_path(entry):
+    return os.path.join(_firmware_cache_dir(), entry["file"])
+
+
+def local_path(entry, say=None):
     """A verified local copy of ``entry`` (shipped in the build, or in the
-    cache), or None. Never downloads."""
+    cache), or None. Never downloads. ``say(reason, path)`` hears about a
+    copy that fails its checksum (``reason`` "bundled_checksum" or
+    "cached_checksum"); a bad cached copy is removed so it is fetched
+    again."""
     want = entry.get("sha256")
-    for path in (os.path.join(resources.firmware_dir(), entry["file"]),
-                 os.path.join(_firmware_cache_dir(), entry["file"])):
-        if os.path.exists(path) and (not want or _sha256(path) == want):
+    for reason, path in (("bundled_checksum", _shipped_path(entry)),
+                         ("cached_checksum", _cached_path(entry))):
+        if not os.path.exists(path):
+            continue
+        if not want or _sha256(path) == want:
             return path
+        if say:
+            say(reason, path)
+        if reason == "cached_checksum":
+            _remove(path)
     return None
 
 
@@ -121,11 +144,27 @@ def entry_url(entry, manifest):
                                 if base else None)
 
 
-def fetch(entry, manifest=None, progress=None):
+def download_limit(entry):
+    """The most bytes a download of ``entry`` may be: its catalog ``size``,
+    else :data:`MAX_DOWNLOAD`."""
+    size = entry.get("size")
+    try:
+        size = int(size) if size else 0
+    except (TypeError, ValueError):
+        size = 0
+    return size if size > 0 else MAX_DOWNLOAD
+
+
+def fetch(entry, manifest=None, progress=None, say=None):
     """Local path of ``entry``, downloading + verifying + caching it first if
-    need be. ``progress(done, total)`` during a download. Raises
-    FirmwareUnavailable (``reason``: no_url, download, checksum, cache_dir)."""
-    path = local_path(entry)
+    need be: the one download path, used by the CLI's ``flash`` and by
+    :mod:`flashpod.card`. ``progress(done, total)`` during a download;
+    ``say(reason, detail)`` for what a terminal would want to hear
+    ("bundled_checksum" / "cached_checksum" with the path, "downloading"
+    with the URL, "cached" with the path). A download stops, and is
+    refused, at :func:`download_limit` bytes. Raises FirmwareUnavailable
+    (``reason``: no_url, download, too_large, checksum, cache_dir)."""
+    path = local_path(entry, say=say)
     if path:
         return path
     manifest = manifest if manifest is not None else load_manifest()
@@ -141,6 +180,9 @@ def fetch(entry, manifest=None, progress=None):
                                   reason="cache_dir")
     dst = os.path.join(cache, entry["file"])
     tmp = dst + ".part"
+    limit = download_limit(entry)
+    if say:
+        say("downloading", url)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "flashpod"})
         with urllib.request.urlopen(req, context=_ssl_context()) as resp, \
@@ -152,21 +194,35 @@ def fetch(entry, manifest=None, progress=None):
                 chunk = resp.read(1 << 16)
                 if not chunk:
                     break
-                out.write(chunk)
                 done += len(chunk)
+                if done > limit:
+                    raise _TooLarge(done)
+                out.write(chunk)
                 if progress:
                     progress(done, total)
+    except _TooLarge:
+        _remove(tmp)
+        raise FirmwareUnavailable(
+            "download of %s passed %d bytes, more than the catalog says it "
+            "is; stopped" % (entry["file"], limit),
+            reason="too_large", url=url, limit=limit)
     except (urllib.error.URLError, OSError) as exc:
         _remove(tmp)
         raise FirmwareUnavailable("download failed: %s" % exc,
-                                  reason="download", url=url)
+                                  reason="download", url=url, error=str(exc))
     want = entry.get("sha256")
     if want and _sha256(tmp) != want:
         _remove(tmp)
         raise FirmwareUnavailable("%s failed checksum verification"
                                   % entry["file"], reason="checksum", url=url)
     os.replace(tmp, dst)
+    if say:
+        say("cached", dst)
     return dst
+
+
+class _TooLarge(Exception):
+    pass
 
 
 def _remove(path):

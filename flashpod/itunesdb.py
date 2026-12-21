@@ -86,27 +86,81 @@ def _u64(b, off):
     return struct.unpack_from("<Q", b, off)[0]
 
 
-def _parse_mhods(buf, off, count):
-    """Parse `count` mhod records at off; return ({type: value}, new_off)."""
+#: Hard ceilings on the counts a header may claim. A count is data off the
+#: card: a damaged one must not drive a loop over millions of phantom
+#: records. Real databases stay far below these (the 1G/2G firmware with
+#: the library fix lists 32,000 tracks).
+MAX_TRACKS = 100000
+MAX_MHODS = 1000
+MAX_DATASETS = 64
+MAX_PLAYLISTS = 100000
+
+#: Smallest well-formed records: an mhod header, the part of an mhit header
+#: _parse_mhit reads unconditionally, a dataset header.
+_MHOD_MIN = 24
+_MHIT_MIN = 64
+_MHSD_MIN = 16
+_MHYP_MIN = 24
+
+
+def _record(buf, off, end, what, min_hlen):
+    """(hlen, tlen) of the record at ``off``, checked: header no shorter than
+    ``min_hlen``, total length positive, no shorter than the header and
+    inside ``end``. Raises ValueError otherwise -- a zero length used to
+    leave the walk standing on the same record."""
+    if off + 12 > end:
+        raise ValueError("corrupt iTunesDB: %s at offset %d runs past its "
+                         "parent (ends at %d)" % (what, off, end))
+    hlen, tlen = _u32(buf, off + 4), _u32(buf, off + 8)
+    if hlen < min_hlen or tlen <= 0 or tlen < hlen or off + tlen > end:
+        raise ValueError("corrupt iTunesDB: %s at offset %d has header %d "
+                         "and length %d (parent ends at %d)"
+                         % (what, off, hlen, tlen, end))
+    return hlen, tlen
+
+
+def _count(n, room, per, ceiling, what):
+    """``n`` records claimed in ``room`` bytes, each at least ``per`` long."""
+    if n > ceiling or n * per > max(0, room):
+        raise ValueError("corrupt iTunesDB: %d %s claimed in %d bytes"
+                         % (n, what, room))
+    return n
+
+
+def _parse_mhods(buf, off, count, end=None):
+    """Parse `count` mhod records at off, inside the parent record ending at
+    ``end`` (default: the end of ``buf``); return ({type: value}, new_off)."""
+    if end is None:
+        end = len(buf)
     out = {}
+    _count(count, end - off, _MHOD_MIN, MAX_MHODS, "string records")
     for _ in range(count):
         if buf[off:off + 4] != b"mhod":
             break
-        hlen, tlen, typ = _u32(buf, off + 4), _u32(buf, off + 8), \
-            _u32(buf, off + 12)
+        hlen, tlen = _record(buf, off, end, "string record", _MHOD_MIN)
+        typ = _u32(buf, off + 12)
         if typ in STR_MHODS:
+            if hlen + 16 > tlen:
+                raise ValueError("corrupt iTunesDB: string record at offset "
+                                 "%d is too short (%d bytes)" % (off, tlen))
             slen = _u32(buf, off + hlen + 4)
+            if hlen + 16 + slen > tlen:
+                raise ValueError("corrupt iTunesDB: string at offset %d runs "
+                                 "past its record" % off)
             data = buf[off + hlen + 16: off + hlen + 16 + slen]
             out[typ] = data.decode("utf-16-le", errors="replace")
         elif typ == MHOD_PLAYLIST_POS:
+            if hlen + 4 > tlen:
+                raise ValueError("corrupt iTunesDB: position record at "
+                                 "offset %d is too short" % off)
             out[typ] = _u32(buf, off + hlen)
         off += tlen
     return out, off
 
 
-def _parse_mhit(buf, off):
-    hlen, tlen, nmhod = _u32(buf, off + 4), _u32(buf, off + 8), \
-        _u32(buf, off + 12)
+def _parse_mhit(buf, off, end):
+    hlen, tlen = _record(buf, off, end, "track", _MHIT_MIN)
+    nmhod = _u32(buf, off + 12)
     t = Track()
     t.id = _u32(buf, off + 16)
     t.size = _u32(buf, off + 36)
@@ -131,7 +185,7 @@ def _parse_mhit(buf, off):
         if added:
             t.time_added = added
         t.dbid = dbid
-    mhods, _ = _parse_mhods(buf, off + hlen, nmhod)
+    mhods, _ = _parse_mhods(buf, off + hlen, nmhod, off + tlen)
     t.title = mhods.get(MHOD_TITLE)
     t.location = mhods.get(MHOD_LOCATION)
     t.album = mhods.get(MHOD_ALBUM)
@@ -144,7 +198,8 @@ def _parse_mhit(buf, off):
 
 def parse(path):
     """Parse an iTunesDB file into a Library."""
-    return parse_bytes(open(path, "rb").read())
+    with open(path, "rb") as f:
+        return parse_bytes(f.read())
 
 
 def parse_bytes(buf):
@@ -152,14 +207,22 @@ def parse_bytes(buf):
     which reads the DB through the userspace FAT driver rather than a file).
 
     Raises ValueError for a database whose structure doesn't hold together
-    -- a dataset or track record missing where the headers say it is, or a
-    length running off the end. Such a DB used to parse as an EMPTY library
+    -- a dataset or track record missing where the headers say it is, a
+    length of zero or running off the end, or a count no buffer that size
+    could hold. Such a DB used to parse as an EMPTY library
     (the walk just stopped at the first unexpected bytes), and the next `add`
     then rewrote it with only the new tracks, silently dropping every
     existing entry (found 2026-10-16). Callers treat ValueError as a corrupt
     database (CorruptLibrary), which offers a rebuild from the files instead.
-    The playlist dataset stays lenient: only the master playlist's name is
-    read from it."""
+    Only the master playlist's name is read from the playlist dataset, but
+    its records must hold together too."""
+    try:
+        return _parse_bytes(buf)
+    except (struct.error, IndexError) as exc:
+        raise ValueError("corrupt iTunesDB: %s" % exc)
+
+
+def _parse_bytes(buf):
     if buf[0:4] != b"mhbd":
         raise ValueError("not an iTunesDB (no mhbd header)")
     if len(buf) < 24:
@@ -172,23 +235,21 @@ def parse_bytes(buf):
     if not 24 <= hlen <= len(buf):
         raise ValueError("corrupt iTunesDB: header length %d (file is %d "
                          "bytes)" % (hlen, len(buf)))
+    _count(nchildren, len(buf) - hlen, _MHSD_MIN, MAX_DATASETS, "datasets")
     off = hlen
     tracks_seen = False
     for i in range(nchildren):
         if buf[off:off + 4] != b"mhsd":
             raise ValueError("corrupt iTunesDB: dataset %d of %d missing at "
                              "offset %d" % (i + 1, nchildren, off))
-        sd_hlen, sd_tlen, sd_type = _u32(buf, off + 4), _u32(buf, off + 8), \
-            _u32(buf, off + 12)
-        if sd_tlen < sd_hlen or sd_hlen < 16 or off + sd_tlen > len(buf):
-            raise ValueError("corrupt iTunesDB: dataset %d at offset %d has "
-                             "length %d (header %d, file %d bytes)"
-                             % (i + 1, off, sd_tlen, sd_hlen, len(buf)))
+        sd_hlen, sd_tlen = _record(buf, off, len(buf),
+                                   "dataset %d" % (i + 1), _MHSD_MIN)
+        sd_type = _u32(buf, off + 12)
         if sd_type == 1:
             _parse_tracks(buf, off + sd_hlen, lib, off + sd_tlen)
             tracks_seen = True
         elif sd_type == 2:
-            _parse_playlists(buf, off + sd_hlen, lib)
+            _parse_playlists(buf, off + sd_hlen, lib, off + sd_tlen)
         off += sd_tlen
     if not tracks_seen:
         raise ValueError("corrupt iTunesDB: no track dataset")
@@ -199,32 +260,36 @@ def _parse_tracks(buf, off, lib, end):
     if buf[off:off + 4] != b"mhlt":
         raise ValueError("corrupt iTunesDB: no track list at offset %d" % off)
     hlen, ntracks = _u32(buf, off + 4), _u32(buf, off + 8)
+    if hlen < 12 or off + hlen > end:
+        raise ValueError("corrupt iTunesDB: track list header at offset %d "
+                         "has length %d" % (off, hlen))
     off += hlen
+    _count(ntracks, end - off, _MHIT_MIN, MAX_TRACKS, "tracks")
     for i in range(ntracks):
         if buf[off:off + 4] != b"mhit":
             raise ValueError("corrupt iTunesDB: track %d of %d missing at "
                              "offset %d" % (i + 1, ntracks, off))
-        tlen = _u32(buf, off + 8)
-        if tlen < _u32(buf, off + 4) or off + tlen > end:
-            raise ValueError("corrupt iTunesDB: track %d at offset %d has "
-                             "length %d past its dataset" % (i + 1, off, tlen))
-        track, off = _parse_mhit(buf, off)
+        track, off = _parse_mhit(buf, off, end)
         lib.tracks.append(track)
 
 
-def _parse_playlists(buf, off, lib):
+def _parse_playlists(buf, off, lib, end):
     """Only the master playlist's name is interesting to us."""
     if buf[off:off + 4] != b"mhlp":
         return
     hlen, nlists = _u32(buf, off + 4), _u32(buf, off + 8)
+    if hlen < 12 or off + hlen > end:
+        raise ValueError("corrupt iTunesDB: playlist list header at offset "
+                         "%d has length %d" % (off, hlen))
     off += hlen
+    _count(nlists, end - off, _MHYP_MIN, MAX_PLAYLISTS, "playlists")
     for _ in range(nlists):
         if buf[off:off + 4] != b"mhyp":
             break
-        p_hlen, p_tlen, nmhod = _u32(buf, off + 4), _u32(buf, off + 8), \
-            _u32(buf, off + 12)
+        p_hlen, p_tlen = _record(buf, off, end, "playlist", _MHYP_MIN)
+        nmhod = _u32(buf, off + 12)
         is_master = _u32(buf, off + 20) != 0
-        mhods, _ = _parse_mhods(buf, off + p_hlen, nmhod)
+        mhods, _ = _parse_mhods(buf, off + p_hlen, nmhod, off + p_tlen)
         if is_master and MHOD_TITLE in mhods:
             lib.name = mhods[MHOD_TITLE]
         off += p_tlen
