@@ -1,0 +1,27 @@
+name: hdiutil capture
+
+# Captures `hdiutil info -plist` for the writable raw image simulate_card.py
+# attaches (and a read-only DMG for contrast). The image rule in
+# flashpod/diskallow.py and its fixture scripts/fixtures/hdiutil/ come from
+# this output. Run by hand, or when the capture script changes.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/capture_hdiutil_plist.sh
+      - .github/workflows/hdiutil-capture.yml
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh scripts/capture_hdiutil_plist.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdiutil-capture
+          path: hdiutil-capture/
