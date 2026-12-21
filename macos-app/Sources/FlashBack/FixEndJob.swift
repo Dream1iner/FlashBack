@@ -5,8 +5,9 @@ import Foundation
 /// `fix-end` shortens the FAT32 partition in place: music and format stay,
 /// and the partition then ends 2048 sectors early, as a fresh flash leaves it.
 enum FixEndJob {
-    static func run(disk: Disk, onLine: @escaping (String) -> Void) throws {
+    static func run(disk: Disk, confirmed: Bool, onLine: @escaping (String) -> Void) throws {
         guard let engine = Engine.executable else { throw FlashJob.Failure.noEngine }
+        try FlashJob.checkUnchanged(disk, confirmed: confirmed)
 
         if disk.mountPoint != nil {
             onLine("Unmounting \(disk.devicePath)…")
@@ -22,7 +23,9 @@ enum FixEndJob {
         var env = ProcessInfo.processInfo.environment
         env["FLASHPOD_RAW_FD"] = "3"
         env["FLASHPOD_RAW_DEV"] = disk.devicePath
-        let code = try FlashJob.spawn(engine.path, ["fix-end", disk.devicePath, "--yes"],
+        var args = ["fix-end", disk.devicePath, "--yes"]
+        if confirmed { args += ["--confirmed-reader", disk.id] }
+        let code = try FlashJob.spawn(engine.path, args,
                                       env: env, passing: fd) { line in
             onLine(line.hasPrefix("Done.") ? "Done" : line)
         }

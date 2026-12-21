@@ -28,10 +28,32 @@ enum FlashJob {
         }
     }
 
+    /// Before the disk access dialog: the disk must still be the one the
+    /// list showed (and, for a disk that needed it, the one the user typed
+    /// CARD READER for). The engine's snapshot of it is taken again and
+    /// compared; any difference stops the job before anything is opened.
+    static func checkUnchanged(_ disk: Disk, confirmed: Bool) throws {
+        guard let now = try DiskFilter.current(disk.id) else {
+            throw Failure.system("\(disk.id) is gone. Nothing was written.")
+        }
+        guard now.decision == "allow" || now.decision == "confirm" else {
+            throw Failure.system("\(disk.id) may not be written (\(now.decision)). Nothing was written.")
+        }
+        guard now.snapshot == disk.snapshot, now.decision == disk.decision else {
+            throw Failure.system("\(disk.id) is not the disk it was when you chose it. Refresh and choose it again. Nothing was written.")
+        }
+        if now.decision == "confirm" && !confirmed {
+            throw Failure.system("\(disk.id) needs the CARD READER confirmation first. Nothing was written.")
+        }
+    }
+
     /// Blocking; run off the main thread. `onLine` gets each output line.
-    static func run(disk: Disk, model: String, firmwareFile: String,
+    /// `confirmed`: the user typed CARD READER diskN for this disk (needed
+    /// when the engine's filter says "confirm").
+    static func run(disk: Disk, model: String, firmwareFile: String, confirmed: Bool,
                     onLine: @escaping (String) -> Void) throws {
         guard let engine = Engine.executable else { throw Failure.noEngine }
+        try checkUnchanged(disk, confirmed: confirmed)
 
         onLine("Unmounting \(disk.devicePath)…")
         do {
@@ -44,10 +66,11 @@ enum FlashJob {
         let fd = try authopenReadWrite(disk.rawPath)
         onLine("Access granted.")
 
-        let args = ["flash", disk.devicePath,
+        var args = ["flash", disk.devicePath,
                     "--model", model,
                     "--catalog-file", firmwareFile,
                     "--yes", "--no-arm"]
+        if confirmed { args += ["--confirmed-reader", disk.id] }
         var env = ProcessInfo.processInfo.environment
         env["FLASHPOD_RAW_FD"] = "3"
         env["FLASHPOD_RAW_DEV"] = disk.devicePath
@@ -90,7 +113,21 @@ enum FlashJob {
             if received >= 0 { close(received) }
             throw Failure.denied
         }
+        // Close-on-exec on our copy, so no other child (diskutil, pkill,
+        // a second engine) inherits the disk. Not on fd 3: spawn hands the
+        // disk to the engine at that number, and its dup2 to the same
+        // number would leave the flag set (see spawn).
+        if received != 3 { _ = setCloseOnExec(received, true) }
         return received
+    }
+
+    /// Sets or clears FD_CLOEXEC on `fd`; false if fcntl failed.
+    @discardableResult
+    static func setCloseOnExec(_ fd: Int32, _ on: Bool) -> Bool {
+        let flags = fcntl(fd, F_GETFD)
+        guard flags >= 0 else { return false }
+        let want = on ? (flags | FD_CLOEXEC) : (flags & ~FD_CLOEXEC)
+        return fcntl(fd, F_SETFD, want) == 0
     }
 
     /// One SCM_RIGHTS message on `sock`; -1 if none came (cancelled).
@@ -140,7 +177,22 @@ enum FlashJob {
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, pipeFDs[1], STDOUT_FILENO)
         posix_spawn_file_actions_adddup2(&actions, pipeFDs[1], STDERR_FILENO)
-        if fd >= 0 { posix_spawn_file_actions_adddup2(&actions, fd, 3) }
+        if fd >= 0 {
+            // dup2(fd, 3) in the child gives a 3 without FD_CLOEXEC, while
+            // fd itself (close-on-exec, see authopenReadWrite) closes at
+            // exec. When fd already IS 3 the dup2 is a no-op that keeps
+            // the flag, and the engine would start without its disk: clear
+            // it here, in the parent, before the spawn.
+            if fd == 3 {
+                guard setCloseOnExec(3, false) else {
+                    close(fd); close(pipeFDs[0]); close(pipeFDs[1])
+                    throw Failure.system("fcntl on the disk descriptor: \(String(cString: strerror(errno)))")
+                }
+            } else {
+                setCloseOnExec(fd, true)
+            }
+            posix_spawn_file_actions_adddup2(&actions, fd, 3)
+        }
 
         let argv = [path] + args
         let envp = env.map { "\($0.key)=\($0.value)" }

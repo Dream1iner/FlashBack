@@ -52,6 +52,12 @@ class ImagePlatform(object):
             sys.exit("flashpod: %s is empty -- give it the card's size first, "
                      "e.g. `truncate -s 1G %s`" % (dev, dev))
 
+    def check_write_admission(self, dev, assume_yes=False, dry_run=False):
+        return None                 # a file, not a device: no disk filter
+
+    def disks_report(self):
+        return self._inner.disks_report() if hasattr(self, "_inner") else []
+
     def device_sectors(self, dev):
         return os.path.getsize(dev) // 512
 

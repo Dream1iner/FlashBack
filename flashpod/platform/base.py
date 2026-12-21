@@ -223,6 +223,22 @@ class Platform(object):
         system. ``sys.exit`` with a clear message on any failure."""
         raise NotImplementedError
 
+    #: The disk the Mac app's typed confirmation was given for
+    #: (``--confirmed-reader diskN``); set by the CLI. Only macOS reads it.
+    confirmed_reader = None
+
+    def check_write_admission(self, dev, assume_yes=False, dry_run=False):
+        """Before a write to device ``dev`` (a whole disk or one of its
+        partitions): whether this disk may be written at all
+        (flashpod.diskallow). ``sys.exit`` when not. Only the macOS backend
+        has a disk filter; elsewhere validate_target's checks are all."""
+        return None
+
+    def disks_report(self):
+        """``flashpod disks``: the attached external disks with the filter's
+        decision for each (list of dicts). Empty where there's no filter."""
+        return []
+
     # -- mutation around the raw write ------------------------------------
     def unmount_all(self, dev, dry):
         """Unmount every filesystem currently mounted off ``dev``."""

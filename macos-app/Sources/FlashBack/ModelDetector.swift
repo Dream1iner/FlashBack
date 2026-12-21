@@ -7,6 +7,8 @@ import IOKit
 ///
 /// - USB: an iPod in disk mode on USB reports Apple's vendor id and a
 ///   product id per generation (3G and later; 1G and 2G are FireWire only).
+///   Only the ids below name a model; any other 0x12xx names none (the
+///   60 GB 5G and the 5.5G are not in the catalog).
 /// - SysInfo: an iPod writes its model number (ModelNumStr) to
 ///   iPod_Control/Device/SysInfo; the number names the generation.
 ///
@@ -30,7 +32,18 @@ enum ModelDetector {
         0x1201: "3G",
         0x1203: "4G",
         0x1204: "photo",
+        0x1209: "5G",
     ]
+
+    /// The database-limit class of a catalog model id, as the engine's
+    /// `add --usb-class` takes it: "1g-3g" or "4g+". nil for anything else.
+    static func limitClass(_ model: String) -> String? {
+        switch model {
+        case "1G", "2G", "3G": return "1g-3g"
+        case "4G", "photo", "5G": return "4g+"
+        default: return nil
+        }
+    }
 
     static func fromUSB(bsdName: String) -> Detection? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault,

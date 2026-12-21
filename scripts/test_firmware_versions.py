@@ -126,8 +126,30 @@ def main():
     check("(flashpod)" in row and "NOT AN APPLE RELEASE" in row,
           "the picker's 1.6 row says (flashpod) and NOT AN APPLE RELEASE: %r"
           % row.strip())
-    check(next((e for e in entries if e.get("default")), {}).get("version")
-          == "1.5", "the default is still Apple's 1.5")
+    check(next((e for e in entries if e.get("default")
+                and "1G" in e.get("models", [])), {}).get("version")
+          == "1.5", "the 1G/2G default is still Apple's 1.5")
+
+    print("exactly one default per model, the newest stock image")
+    import json
+    from flashpod import resources
+    with open(resources.firmware_manifest()) as f:
+        manifest = json.load(f)
+    want_default = {"1G": "iPod_1.1.5_2005_02_18.bin.gz",
+                    "2G": "iPod_1.1.5_2005_02_18.bin.gz",
+                    "3G": "iPod_2.2.3.bin.gz",
+                    "4G": "iPod_4.3.1.1.bin.gz",
+                    "photo": "iPod_5.1.2.1.bin.gz",
+                    "5G": "iPod_13.1.3.ipsw"}
+    for m in manifest["models"]:
+        mid = m["id"]
+        defaults = [e["file"] for e in manifest["firmwares"]
+                    if e.get("default") and mid in e.get("models", [])]
+        check(len(defaults) == 1,
+              "%s has exactly one default: %r" % (mid, defaults))
+        if mid in want_default:
+            check(defaults == [want_default[mid]],
+                  "%s defaults to %s: %r" % (mid, want_default[mid], defaults))
 
     print()
     if fails:

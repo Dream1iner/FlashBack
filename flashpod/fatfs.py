@@ -697,25 +697,47 @@ class Fat32(object):
         parent directory must already exist. ``progress(done, total)`` is
         called as data clusters are written (useful on the slow FireWire bridge,
         where a multi-MB write is many single-sector transfers)."""
+        import io as _io
+        return self.write_stream(path, _io.BytesIO(data), len(data), progress)
+
+    def write_stream(self, path, src, size, progress=None):
+        """:meth:`write_file` from an open binary file ``src`` holding ``size``
+        bytes, read one cluster at a time: a song is never held in memory
+        whole. A source shorter than ``size`` raises IOError, and the
+        clusters taken for it are given back."""
         import time as _time
         timing = os.environ.get("FLASHPOD_TIMING")
         t0 = _time.monotonic()
         parent, name = self._split(path)
         parent_first = self._resolve_dir(parent)
-        nclusters = (len(data) + self._bytes_per_cluster() - 1) // self._bytes_per_cluster()
+        bpc = self._bytes_per_cluster()
+        nclusters = (size + bpc - 1) // bpc
         chain = self._alloc_chain(nclusters) if nclusters else []
         t_alloc = _time.monotonic()
         # write the data, padded to whole clusters
-        bpc = self._bytes_per_cluster()
-        if progress and data:
-            progress(0, len(data))          # immediate feedback before I/O
-        for i, cl in enumerate(chain):
-            chunk = data[i * bpc:(i + 1) * bpc]
-            if len(chunk) < bpc:
-                chunk = chunk + b"\x00" * (bpc - len(chunk))
-            self.dev.write(self._cluster_lba(cl), chunk)
-            if progress:
-                progress(min((i + 1) * bpc, len(data)), len(data))
+        if progress and size:
+            progress(0, size)               # immediate feedback before I/O
+        try:
+            for i, cl in enumerate(chain):
+                want = min(bpc, size - i * bpc)
+                chunk = b""
+                while len(chunk) < want:
+                    more = src.read(want - len(chunk))
+                    if not more:
+                        raise IOError("%s: source ended at %d of %d bytes"
+                                      % (name, i * bpc + len(chunk), size))
+                    chunk += more
+                if len(chunk) < bpc:
+                    chunk = chunk + b"\x00" * (bpc - len(chunk))
+                self.dev.write(self._cluster_lba(cl), chunk)
+                if progress:
+                    progress(min((i + 1) * bpc, size), size)
+        except Exception:
+            if chain:
+                self._free_chain(chain[0])
+                self._flush_fsinfo()
+            raise
+        data_len = size
         t_stream = _time.monotonic()
         first = chain[0] if chain else 0
 
@@ -725,10 +747,10 @@ class Fat32(object):
                 raise IOError("is a directory: %r" % path)
             # rewrite the existing entry's first-cluster + size in place, then
             # free the old data chain
-            self._update_entry(parent_first, name, first, len(data))
+            self._update_entry(parent_first, name, first, data_len)
             self._free_chain(existing.first_cluster)
         else:
-            blob = self._make_entries(name, 0x20, first, len(data), parent_first)
+            blob = self._make_entries(name, 0x20, first, data_len, parent_first)
             self._place_entries(parent_first, blob)
         self._flush_fsinfo()
         if timing:

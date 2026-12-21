@@ -461,7 +461,7 @@ def _check_writable(fw):
     try:
         _firmware.check_writable(fw)
     except ValueError as exc:
-        raise FirmwareInvalid(str(exc), reason="unsupported_generation")
+        raise FirmwareInvalid(str(exc), reason="invalid")
 
 
 def _check_formattable(data_blocks):

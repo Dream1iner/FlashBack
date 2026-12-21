@@ -23,7 +23,8 @@ struct ContentView: View {
                                 Image(systemName: "eject.fill")
                             }
                             .buttonStyle(.borderless)
-                            .disabled(store.ejecting.contains(disk.id))
+                            // never while a job writes: the disk would go from under it
+                            .disabled(store.running || store.ejecting.contains(disk.id))
                             .help("Eject \(disk.title)")
                             .accessibilityLabel("Eject \(disk.title)")
                         }
@@ -32,6 +33,8 @@ struct ContentView: View {
                     }
                 }
             }
+            // the selection is the job's disk while it runs
+            .disabled(store.running)
             .overlay {
                 if store.disks.isEmpty {
                     VStack(spacing: 6) {
@@ -75,6 +78,7 @@ struct ContentView: View {
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
+                .disabled(store.running)
                 .help("Look for cards and iPods again")
             }
         }
@@ -89,10 +93,95 @@ struct ContentView: View {
             Text(store.ejectError ?? "")
         }
         .onChange(of: store.disks) { disks in
+            guard !store.running else { return }   // the job's disk stays selected
             if selection == nil || !disks.contains(where: { $0.id == selection }) {
                 selection = disks.first?.id
             }
         }
+        // a CARD READER confirmation holds for the disk it was typed for only
+        .onChange(of: selection) { _ in store.clearReaderConfirmation() }
+        .sheet(item: $store.modelRequest) { request in
+            ModelQuestion(request: request)
+        }
+    }
+}
+
+/// Asked when the engine stopped a sync before copying anything: the
+/// library is past what a 1st-3rd generation iPod shows, and nothing on the
+/// iPod says which generation it is. Nothing is filled in for the user.
+struct ModelQuestion: View {
+    let request: DiskStore.ModelRequest
+    @EnvironmentObject private var store: DiskStore
+    @Environment(\.dismiss) private var dismiss
+    private let catalog = Engine.loadCatalog()
+    @State private var model = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Which iPod is this?").font(.headline)
+            Text("The library is larger than the 1st, 2nd and 3rd generation iPods can show (they show an empty library past it). Later iPods don't have this limit. This iPod doesn't say which generation it is, so choose it. Nothing has been copied yet.")
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("iPod", selection: $model) {
+                Text("Choose…").tag("")
+                ForEach(catalog?.models ?? []) { Text($0.name).tag($0.id) }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    store.append("Sync cancelled: nothing was written.")
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Continue Sync") {
+                    let job = request.rerun(model)
+                    dismiss()
+                    store.start(job)
+                }
+                .disabled(model.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+
+/// The strong confirmation for a disk the engine can't vouch for: not an
+/// iPod, not known as a card reader, and nothing tells a card reader from
+/// a USB stick or a drive. The user types CARD READER diskN; Cancel is the
+/// default button.
+struct ReaderConfirmation: View {
+    let disk: Disk
+    let onConfirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+
+    private var phrase: String { "CARD READER \(disk.id)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Is \(disk.id) a card reader?").font(.headline)
+            LabeledContent("Disk", value: disk.id)
+            LabeledContent("Name", value: disk.mediaName.isEmpty ? "—" : disk.mediaName)
+            LabeledContent("Size", value: disk.sizeText)
+            Text("FlashBack can't tell what kind of device this is. Continue only if it is a card reader with a card in it, not a USB stick and not a drive: everything on it will be erased or changed.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("To continue, type \(phrase)").font(.callout)
+            TextField(phrase, text: $typed)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                Button("Continue") {
+                    onConfirm()
+                    dismiss()
+                }
+                .disabled(typed.trimmingCharacters(in: .whitespaces) != phrase)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 
@@ -104,13 +193,22 @@ struct SetupView: View {
     @State private var model = ""          // "" = not chosen yet
     @State private var detection: ModelDetector.Detection?
     @State private var firmwareFile = ""
+    @State private var askingReader = false
+
+    /// Writes need the CARD READER confirmation on a disk the engine says
+    /// "confirm" for (store.writable).
+    private var writable: Bool { store.writable(disk) }
+    private var confirmedReader: Bool { disk.needsReaderConfirmation && writable }
 
     private var syncMount: String? {
         if case .ready(let mp) = disk.musicState { return mp }
         return nil
     }
 
-    private var canSync: Bool { syncMount != nil || disk.musicState == .rawOnly }
+    private var canSync: Bool {
+        // through a mount the volume is the user's; raw goes to the device
+        syncMount != nil || (disk.musicState == .rawOnly && writable)
+    }
 
     private var musicStatus: String {
         switch disk.musicState {
@@ -133,6 +231,22 @@ struct SetupView: View {
 
     var body: some View {
         Form {
+            if disk.needsReaderConfirmation {
+                Section("Card Reader") {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(writable ? "Confirmed as a card reader" : "Not known to be a card reader").fontWeight(.medium)
+                            Text("This disk isn't an iPod, and nothing macOS reports tells a card reader from a USB stick or a drive. Erasing, fixing or a direct sync needs your typed confirmation first.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Confirm Card Reader…") { askingReader = true }
+                            .disabled(store.running || writable)
+                    }
+                }
+            }
             Section {
                 LabeledContent("Card", value: disk.subtitle)
                 LabeledContent("Writing", value: "Small chunks, end of card checked, firmware verified")
@@ -156,7 +270,7 @@ struct SetupView: View {
                     Button("Erase and Set Up…", action: confirmAndFlash)
                         .tint(.red)
                         .buttonStyle(.borderedProminent)
-                        .disabled(store.running || catalog == nil || model.isEmpty || firmwareFile.isEmpty || Engine.executable == nil)
+                        .disabled(store.running || !writable || catalog == nil || model.isEmpty || firmwareFile.isEmpty || Engine.executable == nil)
                 }
             } header: {
                 Text("Set Up Card").font(.title2).bold()
@@ -174,7 +288,7 @@ struct SetupView: View {
                         }
                         Spacer()
                         Button("Fix Disk End…", action: confirmAndFixEnd)
-                            .disabled(store.running || Engine.executable == nil)
+                            .disabled(store.running || !writable || Engine.executable == nil)
                     }
                 }
             }
@@ -206,6 +320,9 @@ struct SetupView: View {
             pickDefaultFirmware()
         }
         .onChange(of: model) { _ in pickDefaultFirmware() }
+        .sheet(isPresented: $askingReader) {
+            ReaderConfirmation(disk: disk) { store.confirmReader(disk) }
+        }
     }
 
     private func pickDefaultFirmware() {
@@ -222,8 +339,8 @@ struct SetupView: View {
         alert.buttons.first?.hasDestructiveAction = true
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let d = disk, m = model, fw = firmwareFile
-        store.start { say in try FlashJob.run(disk: d, model: m, firmwareFile: fw, onLine: say) }
+        let d = disk, m = model, fw = firmwareFile, ok = confirmedReader
+        store.start { say in try FlashJob.run(disk: d, model: m, firmwareFile: fw, confirmed: ok, onLine: say) }
     }
 
     private func confirmAndFixEnd() {
@@ -233,8 +350,8 @@ struct SetupView: View {
         alert.addButton(withTitle: "Fix")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let d = disk
-        store.start { say in try FixEndJob.run(disk: d, onLine: say) }
+        let d = disk, ok = confirmedReader
+        store.start { say in try FixEndJob.run(disk: d, confirmed: ok, onLine: say) }
     }
 
     private func chooseAndSync() {
@@ -247,11 +364,12 @@ struct SetupView: View {
         panel.message = "Choose music folders or files to add to the iPod"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         let paths = panel.urls.map(\.path)
+        let d = disk
         if let mp = syncMount {
-            store.start { say in try SyncJob.run(mountPoint: mp, paths: paths, onLine: say) }
+            store.start { say in try SyncJob.run(disk: d, mountPoint: mp, paths: paths, onLine: say) }
         } else {
-            let d = disk
-            store.start { say in try SyncJob.runRaw(disk: d, paths: paths, onLine: say) }
+            let ok = confirmedReader
+            store.start { say in try SyncJob.runRaw(disk: d, paths: paths, confirmed: ok, onLine: say) }
         }
     }
 }

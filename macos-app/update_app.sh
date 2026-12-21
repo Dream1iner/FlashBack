@@ -8,8 +8,26 @@ set -eu
 cd "$(dirname "$0")"
 BRANCH="${1:-main}"
 
+# Never over local work: a changed, staged or untracked file stops it here,
+# before anything moves (`git status --porcelain` lists all three).
+if [ -n "$(git status --porcelain)" ]; then
+    echo "update_app.sh: this clone has local changes; nothing was updated." >&2
+    echo "  Commit or stash them first (git status shows them)." >&2
+    exit 1
+fi
+
 git fetch origin "$BRANCH"
-git checkout -q -B "$BRANCH" FETCH_HEAD
+if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
+    # an existing branch only moves forward: a branch that went its own way
+    # stops here instead of being reset to GitHub's
+    git checkout -q "$BRANCH"
+    if ! git merge -q --ff-only FETCH_HEAD; then
+        echo "update_app.sh: local $BRANCH has commits GitHub's doesn't; nothing was built." >&2
+        exit 1
+    fi
+else
+    git checkout -q -b "$BRANCH" FETCH_HEAD
+fi
 echo "== building $BRANCH at $(git log -1 --format='%h %s')"
 
 osascript -e 'quit app "FlashBack"' 2>/dev/null || true

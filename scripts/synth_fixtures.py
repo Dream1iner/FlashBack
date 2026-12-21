@@ -41,19 +41,27 @@ def osos_payload(version_word=0x01508000, seed=1, length=OSOS_LEN):
     return bytes(out)
 
 
+#: osos load address of the 4th generation and later (PP502x)
+PP502X_OSOS_ADDR = 0x10000000
+
+
 def firmware_bytes(version_word=0x01508000, seed=1, payload=None,
-                   bad_checksum=False, aupd=None):
+                   bad_checksum=False, aupd=None, fmt=2):
     """A format-2 firmware volume as Apple ships it (pre-install state).
     ``aupd`` (bytes) adds a disk-mode program after osos, with an aupd
-    entry in both directories in Apple's state: id 0, "update pending"."""
+    entry in both directories in Apple's state: id 0, "update pending".
+    ``fmt=3`` makes a format-3 volume, as 4th generation and later iPods
+    use: osos at 0x10000000, its payload one sector past its devOffset."""
     payload = payload if payload is not None else osos_payload(version_word, seed)
-    fw = bytearray(OSOS_DEV_OFFSET + len(payload))
+    shift = 0x200 if fmt == 3 else 0
+    fw = bytearray(OSOS_DEV_OFFSET + shift + len(payload))
     fw[0:4] = b"{{~~"
     fw[0x100:0x104] = b"]ih["
     ptr = 0x4000
     struct.pack_into("<I", fw, 0x104, ptr)
-    struct.pack_into("<H", fw, 0x10a, 2)
-    fw[OSOS_DEV_OFFSET:] = payload
+    struct.pack_into("<H", fw, 0x10a, fmt)
+    fw[OSOS_DEV_OFFSET + shift:] = payload
+    osos_addr = PP502X_OSOS_ADDR if fmt == 3 else OSOS_ADDR
     cksum = sum(payload) & 0xFFFFFFFF
     if bad_checksum:
         cksum ^= 1
@@ -62,7 +70,7 @@ def firmware_bytes(version_word=0x01508000, seed=1, payload=None,
         fw[base:base + 4] = b"ksid"
         fw[base + 4:base + 8] = b"soso"
         struct.pack_into("<8I", fw, base + 8, 0, dev_off, len(payload),
-                         OSOS_ADDR, 0, cksum, 0x00010000, 0x048D0000)
+                         osos_addr, 0, cksum, 0x00010000, 0x048D0000)
     if aupd is not None:
         a_off = len(fw)
         fw += aupd

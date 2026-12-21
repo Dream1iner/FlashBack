@@ -831,6 +831,8 @@ def flash(device=None, firmware=None,
         sys.exit(color(plat.privilege_hint(), C_RED))
 
     dev = device or plat.choose_device()
+    # the disk filter refuses a bare --yes on a disk it can't vouch for
+    plat._assume_yes = assume_yes
     plat.validate_target(dev, dry_run)
 
     total_sectors = plat.device_sectors(dev)
@@ -855,7 +857,20 @@ def flash(device=None, firmware=None,
     check_data_end(plat, dev, total_sectors, dry_run, lba48, max_data_sectors)
     confirm(dev, total_sectors, assume_yes or dry_run, lba48, max_data_sectors,
             do_format, armed)
-    plat.unmount_all(dev, dry_run)
+    try:
+        plat.unmount_all(dev, dry_run)
+    except OSError as e:
+        sys.exit(color("could not unmount %s: %s" % (dev, e), C_RED))
+    # A volume still mounted off the disk would be written under the
+    # filesystem's feet: stop before the first byte. (Not on Windows, where
+    # unmount_all locks and dismounts the volumes but their access paths
+    # stay listed.)
+    if not dry_run and os.name != "nt":
+        left = plat.device_mountpoints(dev)
+        if left:
+            sys.exit(color("%s is still mounted (%s); eject its volumes and "
+                           "try again. Nothing was written."
+                           % (dev, ", ".join(mp for _d, mp in left)), C_RED))
     result = write_layout(dev, fw, total_sectors, dry_run, do_format, lba48, max_data_sectors)
     verify_firmware(dev, fw, dry_run)
     raw_fobj, mbr_header, data_start = result if result else (None, None, None)
