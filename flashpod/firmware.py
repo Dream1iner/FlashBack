@@ -49,11 +49,19 @@ _UNPACK_LIMIT = FW_BLOCKS * SECTOR + 64 * 1024
 
 
 def _read_capped(f, limit=_UNPACK_LIMIT):
-    data = f.read(limit + 1)
-    if len(data) > limit:
+    # In 1 MiB pieces: one read(limit + 1) would allocate a 32 MiB buffer
+    # up front for an image of a few MiB.
+    parts, got = [], 0
+    while got <= limit:
+        piece = f.read(min(1 << 20, limit + 1 - got))
+        if not piece:
+            break
+        parts.append(piece)
+        got += len(piece)
+    if got > limit:
         raise ValueError("firmware image unpacks to more than the %d MiB "
                          "firmware partition" % (FW_BLOCKS * SECTOR >> 20))
-    return data
+    return b"".join(parts)
 
 
 def walk_directory(fw, base):
